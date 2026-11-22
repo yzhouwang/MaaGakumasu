@@ -427,6 +427,44 @@
 			"ambiguity_margin": 0.015
 		},
 		{
+			"id": "perfect_condition_faded",
+			"key": "perfectConditionTurns",
+			"name": "绝好调",
+			"unit": "turns",
+			"template": "produce/buffs/perfect_condition_faded.png",
+			"threshold": 0.94,
+			"method": 10001,
+			"roi": [0, 232, 84, 538],
+			"green_mask": true,
+			"fallback": true,
+			"reading": {
+				"format": "turns",
+				"roi_offset": [44, 23, 117, 45],
+				"second_roi_offset": [48, 25, 113, 43]
+			},
+			"source": {
+				"run_id": "decider-mailbox-20261120-075537",
+				"frame_sha256": "6698c690eefcdc4c81f0a52debea63f953f955818aa601bc7eaceca839d53fb6",
+				"box": [16, 358, 56, 56],
+				"environment": "MuMu 12 (macOS) / Japanese 初 LEGEND / 720x1280 / 2026-11-20",
+				"verification": {
+					"method": "hand_read_frames_cross_check",
+					"evidence": "Faded (translucent) variant of the 絶好調 glyph (arm with upward arrow), shown with 1ターン in the 好調 final's first turn (Sense audit, run 6 frames 00183-00187: 絶好調 1 after 静かな意志+). Fallback template: counted only when no regular template reaches its threshold at the same place and its value is read.",
+					"popup_name_confirmed": false
+				}
+			},
+			"mask": {
+				"center": [28, 28],
+				"radius": 30,
+				"rectangles": [[36, 24, 20, 32]]
+			},
+			"discriminator": {
+				"group": "faded_glyph",
+				"region": [14, 12, 28, 32]
+			},
+			"template_sha256": "f78c66fd1f3103b507a5ec87cb8adc57a7fffc5df21d35b3277b1acc00fa9c23"
+		},
+		{
 			"id": "concentration_effect",
 			"key": "concentrationEffectBuffPercent",
 			"name": "集中效果提升",

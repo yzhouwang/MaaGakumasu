@@ -23,6 +23,7 @@ from produce.state import (
     turn_ring,
     turn_fields,
     buff_overflow,
+    buff_overflow_dots,
     majority_color,
     added_turns_field,
     exam_genki_field,
@@ -230,8 +231,9 @@ class FadedFallbackTest(unittest.TestCase):
         if target.is_relative_to((ROOT / "debug").resolve()):
             shutil.rmtree(target)
 
-    def read(self, scores, value="1ターン"):
-        box = [16, 481, 56, 56]
+    def read(self, scores, value="1ターン", box=(16, 473, 56, 56)):
+        # 课程 Buff 列的第五格（BUFF_SLOT_CENTER）。
+        box = list(box)
         screen = lesson_screen("CLEARまで", "90")
 
         def ocr(array, roi):
@@ -256,6 +258,12 @@ class FadedFallbackTest(unittest.TestCase):
         state = self.read({"score_faded": 0.97}, value=None)
         self.assertEqual(state["buffs"], [])
         self.assertIn("fallback_without_value", [item.get("reason") for item in state["unknown_buffs"]])
+
+
+    def test_a_match_between_slots_is_not_a_buff(self):
+        # 褪色模板在两个图标之间取得高分，并读到邻格的数值：离格位的命中不算。
+        state = self.read({"cost_faded": 0.99}, box=(16, 445, 56, 56))
+        self.assertEqual(state["buffs"], [])
 
 
 class TurnRingTest(unittest.TestCase):
@@ -305,6 +313,30 @@ class TurnRingTest(unittest.TestCase):
                 self.assertEqual(majority_color(order), expected, order)
 
 
+class OverflowDotsTest(unittest.TestCase):
+    """Buff 列末尾的「⋮」按像素找：三个深色描边的白点竖排。"""
+
+    @staticmethod
+    def column(dots, size=(4, 3)):
+        image = np.full((1280, 720, 3), 128, dtype=np.uint8)
+        for x, y in dots:
+            image[y - 1 : y + size[1] + 1, x - 1 : x + size[0] + 1] = 40
+            image[y : y + size[1], x : x + size[0]] = 235
+        return image
+
+    def test_three_outlined_dots(self):
+        self.assertTrue(buff_overflow_dots(self.column([(42, 730), (42, 737), (42, 744)])))
+
+    def test_two_dots_or_a_bar_are_not_it(self):
+        self.assertFalse(buff_overflow_dots(self.column([(42, 730), (42, 737)])))
+        self.assertFalse(buff_overflow_dots(self.column([(42, 730)], size=(4, 17))))
+        # 没有深色描边的白点（亮背景上的斑点）不算。
+        image = np.full((1280, 720, 3), 128, dtype=np.uint8)
+        for y in (730, 737, 744):
+            image[y : y + 3, 42:46] = 235
+        self.assertFalse(buff_overflow_dots(image))
+
+
 class GhlFrameTest(unittest.TestCase):
     def test_lesson_frame(self):
         bonus = [token("レジェンド", [511, 38, 100, 23]), token("ボーナス", [517, 60, 84, 24]), token("41", [625, 43, 54, 39])]
@@ -325,7 +357,9 @@ class GhlFrameTest(unittest.TestCase):
         frame = ghl_frame({"battle_state": state, "cards": cards})
         self.assertEqual((frame["layout"], frame["t"], frame["tAdd"], frame["bonus"], frame["st"], frame["g"]), ("lesson", 5, 1, 41, 26, 12))
         self.assertNotIn("toClear", frame)
-        self.assertEqual(frame["b"], {"goodImpressionTurns": 23})
+        # Sense 的 Buff（好调、绝好调、集中）也写入 b，senseBuffs 告诉 GHL 这一版读数读了它们。
+        self.assertEqual(frame["b"], {"goodImpressionTurns": 23, "concentration": 3})
+        self.assertTrue(frame["senseBuffs"])
         self.assertEqual(frame["sb"], [[59, 1]])
         self.assertEqual(frame["hand"], ["ファンサの基本", "?"])
         # 每个手牌位置对应的请求候选，GHL 据此把手牌对应到候选。

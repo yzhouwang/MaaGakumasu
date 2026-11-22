@@ -51,6 +51,12 @@ STAMINA_CENTER_X = (560, 640)
 # 课程的 Buff 列比考试高约 13 像素，第一个图标会越出模板登记的区域上沿；考试 Buff 列上方是 P 道具
 # 触发预告的大图标，不放宽。
 BUFF_COLUMN = {"lesson": ([0, 210, 84, 560], 250), "exam": (None, 263)}
+# Buff 图标排在固定的格位上：第一个图标的中心（课程 255、考试 263）起每格 61.4 像素。褪色模板的低对比度图标也会在两个
+# 图标之间取得高分，并读到邻格的数值（2026-11 的 Sense 实况：绝好调 1 被读成 3、8 被另一处的 1 盖掉），离格位超过
+# BUFF_SLOT_TOLERANCE 像素的命中不算。九局 Sense 实况的常规模板命中都在 2 像素以内。
+BUFF_SLOT_CENTER = {"lesson": 255, "exam": 263}
+BUFF_SLOT_PITCH = 61.4
+BUFF_SLOT_TOLERANCE = 5
 # Buff 列显示不下时末尾出现竖排三点「⋮」，OCR 读作「000」「doo」等窄而高的文字。
 BUFF_OVERFLOW_ROI = [20, 690, 60, 110]
 # Buff 数值文字所在的列；P 道具触发预告（「好印象が15以上の場合…」）、技能卡说明框与 Buff 名提示会盖住这一列。
@@ -132,12 +138,71 @@ def buff_column_occluded(raw):
     return False
 
 
+def on_buff_slot(box, layout):
+    """图标框的中心是否在 Buff 列的格位上（BUFF_SLOT_CENTER）。"""
+    first = BUFF_SLOT_CENTER.get(layout, BUFF_SLOT_CENTER["exam"])
+    center = box[1] + box[3] / 2
+    slot = round((center - first) / BUFF_SLOT_PITCH)
+    return slot >= 0 and abs(center - (first + slot * BUFF_SLOT_PITCH)) <= BUFF_SLOT_TOLERANCE
+
+
 def buff_overflow(raw):
     """Buff 列末尾是否有「⋮」：有则未显示的 Buff 不能当作 0。"""
     return any(
         re.fullmatch(r"[0oOdD]{2,3}", unicodedata.normalize("NFKC", item["text"]).strip()) and item["box"][2] <= 16 and item["box"][3] >= 18
         for item in raw
     )
+
+
+def buff_overflow_dots(array, roi=None):
+    """
+    按像素找 Buff 列末尾的「⋮」：三个深色描边的白点（各约 4×3 像素）竖排，间距约 7 像素。背景花哨时 OCR 常读不出它
+    （2026-11-19 的篠澤広决赛，列中第八个图标之后的得分提升被藏起，OCR 只在一半的帧上读到「⋮」）。
+
+    Args:
+        array: 720×1280 画面（三通道）。
+        roi: [x, y, w, h]，默认 BUFF_OVERFLOW_ROI。
+
+    Returns:
+        bool: 是否找到。
+    """
+    x0, y0, width, height = roi or BUFF_OVERFLOW_ROI
+    region = np.asarray(array[y0 : y0 + height, x0 : x0 + width], dtype=np.int32)
+    bright = region.min(axis=2) > 200
+    dark = region.max(axis=2) < 90
+    seen = np.zeros_like(bright)
+    dots = []
+    for y in range(height):
+        for x in range(width):
+            if not bright[y, x] or seen[y, x]:
+                continue
+            stack, cells = [(y, x)], []
+            seen[y, x] = True
+            while stack:
+                cy, cx = stack.pop()
+                cells.append((cy, cx))
+                for ny, nx in ((cy + 1, cx), (cy - 1, cx), (cy, cx + 1), (cy, cx - 1)):
+                    if 0 <= ny < height and 0 <= nx < width and bright[ny, nx] and not seen[ny, nx]:
+                        seen[ny, nx] = True
+                        stack.append((ny, nx))
+            ys, xs = [c[0] for c in cells], [c[1] for c in cells]
+            top, bottom, left, right = min(ys), max(ys), min(xs), max(xs)
+            if not (3 <= len(cells) <= 20 and right - left <= 5 and bottom - top <= 5):
+                continue
+            # 描边：外接框外一圈中深色像素的比例。
+            ring = [
+                (ry, rx)
+                for ry in range(top - 1, bottom + 2)
+                for rx in range(left - 1, right + 2)
+                if (ry in (top - 1, bottom + 1) or rx in (left - 1, right + 1)) and 0 <= ry < height and 0 <= rx < width
+            ]
+            if ring and sum(dark[ry, rx] for ry, rx in ring) / len(ring) >= 0.25:
+                dots.append(((left + right) / 2, (top + bottom) / 2))
+    for ax, ay in dots:
+        below = [(bx, by) for bx, by in dots if abs(bx - ax) <= 2 and 5 <= by - ay <= 10]
+        if any(any(abs(cx - bx) <= 2 and 5 <= cy - by <= 10 for cx, cy in dots) for bx, by in below):
+            return True
+    return False
 
 
 def ring_color(bgr):
@@ -444,6 +509,9 @@ class BattleStateReader:
         buffs, unknown = [], []
         roi, first_center = BUFF_COLUMN[layout]
         for group in self._matches(array, "buff", errors, roi):
+            group = [hit for hit in group if on_buff_slot(hit["box"], layout)]
+            if not group:
+                continue
             original_group = group
             # 褪色图标（fallback 模板）对比度低，也会在背景上取得高分：同一位置已有常规模板达到阈值时，
             # 只保留与最佳常规模板同一 Buff 的褪色模板，其余不参与竞争。
@@ -752,7 +820,7 @@ class BattleStateReader:
         if layout == "exam":
             state["turn_ring"] = turn_ring(array, state["fields"]["turns_remaining"]["value"])
         state["buffs"], state["unknown_buffs"] = self._buffs(array, rgb, errors, layout)
-        state["buffs_overflow"] = buff_overflow(self._ocr(array, BUFF_OVERFLOW_ROI, errors))
+        state["buffs_overflow"] = buff_overflow(self._ocr(array, BUFF_OVERFLOW_ROI, errors)) or buff_overflow_dots(array)
         state["buffs_occluded"] = buff_column_occluded(self._ocr(array, BUFF_TEXT_ROI, errors))
         state["drinks"] = self._drinks(array, errors)
         state["anomaly"] = self._anomaly(array, errors, state["buffs"])

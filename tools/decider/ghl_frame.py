@@ -4,7 +4,9 @@ GHL 的影子回放与决策模型按 LiveFrame 读取战斗状态（src/bridge/
 - t：剩余回合（大号数字，含当前回合）；tAdd：日程外追加的回合；
 - toClear：课程 CLEAR 前还差的分数；bonus：CLEAR 后的传说加成计数（分数 − CLEAR）；score：考试分数；
 - st：体力；g：元气；
-- b：Buff（goodImpressionTurns、motivation、halfCostTurns、doubleCostTurns、nullifyDebuff），未显示为 0；
+- b：Buff（goodImpressionTurns、motivation、halfCostTurns、doubleCostTurns、nullifyDebuff），未显示为 0；另有 Sense 的
+  好调 goodConditionTurns、绝好调 perfectConditionTurns 与集中 concentration，senseBuffs 为 True 表示读了它们：读到的
+  数值 GHL 照用，未显示的沿用回放的值（褪色的绝好调在浅色背景上可能匹配不上模板；此前的读数不含它们）；
 - gib：好印象增加量 [百分比, 回合]；gie：好印象效果百分比；sb：得分提升 [百分比, 回合或 None]；
 - hand：手牌名（从左到右，「+」为强化，读不出为「?」）。
   四五张手牌叠放时，右邻的牌盖住卡名末尾与卡面右缘的「+」：认出基础名而看不到强化标记的牌记为「基础名+?」，
@@ -42,7 +44,7 @@ ASSIST_MIN_LINE = 0.7
 ASSIST_MIN_VISIBLE = 150
 
 # 与 GHL 引擎字段同名的 Buff，数值即层数或回合。
-GHL_BUFFS = ("goodImpressionTurns", "motivation", "halfCostTurns", "doubleCostTurns", "nullifyDebuff")
+GHL_BUFFS = ("goodImpressionTurns", "motivation", "halfCostTurns", "doubleCostTurns", "nullifyDebuff", "goodConditionTurns", "perfectConditionTurns", "concentration")
 
 
 def field_value(state, key):
@@ -201,6 +203,7 @@ def ghl_frame(result, drink_boxes=None):
         elif buff["key"] == "goodImpressionEffectPercent":
             frame["gie"] = buff["value"]
     frame["b"] = buffs
+    frame["senseBuffs"] = True
     frame["buffsComplete"] = not (state.get("buffs_overflow") or state.get("buffs_occluded"))
     if score_buffs:
         frame["sb"] = score_buffs
