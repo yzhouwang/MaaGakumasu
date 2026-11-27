@@ -124,34 +124,40 @@ def spendable_ok(op, p, price):
 
 def probe(visit, reading, target, grid, list_checks, upgraded=None):
     """
-    在列表上找 target：先把上一次点的格与这次读到的名字记进指纹表；选中的就是 target 则返回 "found"；记忆中有 target 的格就点它；
-    否则点画面上第一个没读过的格；都读过则滚动；用完次数返回 "absent"。返回 ("found" | "absent" | 答复)。
+    在列表上找 target：先把上一次点的格与这次读到的名字记进指纹表（同一图案可对应同名的不同强化状态，记下全部名字）；选中的就是
+    target 则返回 "found"。否则在画面上选下一格：先点图案读到过与 target 同名的格，再点图案没读到过名字的格；图案读到的名字全是
+    别的卡的格跳过，本画面（这次滚动之后）点过的位置不再点。都没有则滚动（位置记录清空）；用完次数返回 "absent"。
+    返回 ("found" | "absent" | 答复)。
     """
-    g = visit.grid or {"tiles": [], "probes": 0, "scrolls": 0, "last": None, "static": 0}
+    g = visit.grid or {"tiles": [], "probes": 0, "scrolls": 0, "last": None, "view": []}
     visit.grid = g
     cells = reading.get("cells") or []
     selected = reading.get("selected") if grid == "list" else reading.get("card")
     if g["last"] is not None and selected:
-        last = g["last"]
-        if not any(same_tile(last["print"], tile) and name == selected for tile, name in g["tiles"]):
-            g["tiles"].append([last["print"], selected])
+        entry = next((tile for tile in g["tiles"] if same_tile(tile[0], g["last"]["print"])), None)
+        if entry is None:
+            g["tiles"].append([g["last"]["print"], [selected]])
+        elif selected not in entry[1]:
+            entry[1].append(selected)
         g["last"] = None
     if selected and base(selected) == base(target) and (upgraded is None or selected.endswith("+") == upgraded):
         return "found"
-    known = lambda tile: next((name for t, name in g["tiles"] if same_tile(t, tile)), None)
-    wanted = [cell for cell in cells if cell[3] and known(cell[3]) is not None and base(known(cell[3])) == base(target)
-              and (upgraded is None or known(cell[3]).endswith("+") == upgraded)]
-    unknown = [cell for cell in cells if cell[3] and known(cell[3]) is None]
+    names = lambda tile: next((entry[1] for entry in g["tiles"] if same_tile(entry[0], tile)), [])
+    fresh = [cell for cell in cells if cell[3] and [cell[0], cell[1]] not in g["view"]]
+    likely = [cell for cell in fresh if any(base(name) == base(target) for name in names(cell[3]))]
+    unread = [cell for cell in fresh if not names(cell[3])]
     if g["probes"] >= MAX_PROBES:
         return "absent"
-    choice = wanted[0] if wanted else unknown[0] if unknown else None
+    choice = (likely or unread or [None])[0]
     if choice is not None:
         g["probes"] += 1
         g["last"] = {"print": choice[3]}
+        g["view"].append([choice[0], choice[1]])
         return tap(None, f"select a card in the grid (row {choice[0] + 1}, column {choice[1] + 1}) to read its name", checks=list_checks, point=choice[2])
     if g["scrolls"] >= MAX_SCROLLS:
         return "absent"
     g["scrolls"] += 1
+    g["view"] = []
     begin, end = SCROLL[grid]
     return {"choice": "scroll_down", "reason": "every card on screen read: scroll the grid", "checks": list_checks, "_scroll": [begin, end]}
 
