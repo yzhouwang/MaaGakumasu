@@ -505,7 +505,9 @@ def read_deck_edit(frame):
     out["type"] = kind
     dialog = frame.joined(DIALOG_ROI)
     if "しますか" in dialog:
-        out.update(screen="dialog", confirm=button(frame, label[-2:], right=True), cancel=button(frame, "キャンセル", left=True))
+        # P 的增减行（「450 → 350」）：相谈的付费服务的确认框，效果的免费选卡没有
+        paid = any(first_int(item["text"]) is not None for item in frame.texts(EXCHANGE_P_ROI)) or "Pポイント" in dialog
+        out.update(screen="dialog", confirm=button(frame, label[-2:], right=True), cancel=button(frame, "キャンセル", left=True), paid=paid)
         return out
     empty = frame.find(EMPTY_DETAIL_ROI, "選択されていません") is not None
     name = None if empty else (frame.texts(DETAIL_NAME_ROIS["list"]) or [None])[0]

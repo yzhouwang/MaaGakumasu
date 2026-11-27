@@ -17,6 +17,7 @@ import unicodedata
 
 import visit_screens
 from visit_screens import LABEL_ROI, DETAIL_NAME_ROIS, TOAST_ROI, same_tile
+from ghl_readings import P_COUNTER_ROI, CUSTOMIZE_COST_ROI
 
 MAX_PROBES, MAX_SCROLLS = 40, 12
 PAY_FRAMES = 10
@@ -273,10 +274,17 @@ def consult_op(decider, visit, op, reading):
             return wait("the refresh count or P is not read")
         if count < 1 or not reading.get("refresh"):
             return skip(visit, op, "no refresh left")
+        ok, why = spendable_ok(op, p, 0)
+        if not ok:
+            return skip(visit, op, why)
         following = [o for o in visit.plan["ops"] if op["id"] in (o.get("after") or []) and visit.ops[o["id"]]["status"] == "todo"]
-        feasible = [o for o in following if spendable_ok(o, p, o.get("price") or 0)[0]]
+        # 刷新之后的服务可行：其余前置操作已完成（刷新本身视为已完成），且可花的 P 够（NO_LLM.md §3、§11 #9）
+        feasible = [
+            o for o in following
+            if all(a == op["id"] or visit.ops.get(a, {}).get("status") == "done" for a in o.get("after") or []) and spendable_ok(o, p, o.get("price") or 0)[0]
+        ]
         if not feasible:
-            return skip(visit, op, "no service after the refresh is affordable")
+            return skip(visit, op, "no service after the refresh is feasible")
         start_payment(visit, op, "refresh", {"refreshes": count})
         visit.pay["stage_back"] = None
         answer = tap(reading["refresh"], f"{op['id']}: refresh (renews 強化 and 削除)", "リフレッシュ", [{"roi": LABEL_ROI, "text": "相談"}])
@@ -298,7 +306,12 @@ def consult_op(decider, visit, op, reading):
             return wait(f"{op['id']}: the {word} button or P is not read")
         if button.get("used"):
             return skip(visit, op, f"{word} shows 交換済")
-        price = button.get("price") or op.get("price")
+        # 付的是计划的价格：按钮上读到的价格须与计划相同，读不到就等，不同就跳过（NO_LLM.md §5.1）
+        price = button.get("price")
+        if price is None:
+            return wait(f"{op['id']}: the {word} button's price is not read")
+        if op.get("price") is not None and price != op["price"]:
+            return skip(visit, op, f"{word} asks {price} P, the plan says {op['price']}")
         ok, why = spendable_ok(op, p, price)
         if not ok:
             return skip(visit, op, why)
@@ -483,7 +496,9 @@ def customize_op(decider, visit, op, reading, ids, request):
         start_payment(visit, op, "customize", {"p": p, "price": cost, "card": op["card"]})
         visit.pay["stage_back"] = "option"
         answer = {"choice": "execute", "reason": f"{op['id']}: customize {op['card']} with {op.get('option')} ({cost} P)",
-                  "checks": [{"roi": [180, 150, 400, 56], "text": base(op["card"])}], "op": op["id"]}
+                  # 付款的数字也在新截图上核对：卡名、P 与花费的气泡（NO_LLM.md §11 #4）
+                  "checks": [{"roi": [180, 150, 400, 56], "text": base(op["card"])}, {"roi": P_COUNTER_ROI, "text": str(p)},
+                             {"roi": CUSTOMIZE_COST_ROI, "text": str(cost)}], "op": op["id"]}
         return answer
     return wait(f"{op['id']}: stage {stage}")
 
@@ -532,6 +547,11 @@ def deck_edit_step(decider, visit, reading, request):
                 visit.pay = None
                 return {"choice": "done", "reason": f"the {pay['baseline']['verb']} of {pay['baseline']['card']} is done: the picker closed"}
             if screen == "dialog" and pay["kind"] == "deck_action":
+                if reading.get("paid"):
+                    # 确认框有 P 的增减：这是相谈的付费删除或强化，不是效果的免费选卡（NO_LLM.md §15）
+                    visit.pay = None
+                    return tap(reading["cancel"], "a dialog with a P line is a paid service, not an effect's pick: cancel", "キャンセル") \
+                        if reading.get("cancel") else stop("a dialog with a P line and no キャンセル read")
                 if reading.get("confirm"):
                     pay["kind"] = "deck_confirm"
                     pay["frames"] = 0
@@ -543,7 +563,11 @@ def deck_edit_step(decider, visit, reading, request):
                 return stop(f"the {pay['baseline']['verb']} of {pay['baseline']['card']} was sent but the picker did not close")
             return wait("the edit was sent: waiting for the picker to close")
     if screen != "list_free":
+        visit.frees = 0
         return None
+    visit.frees = (visit.frees or 0) + 1
+    if decider.l0_only("deck_edit"):
+        return stop(f"--stop-after {decider.stop_after}: deck edits are not run in this visit; stopped for a person")
     kind = reading.get("type")
     if kind not in DECK_OPS:
         return stop(f"deck edit {kind}: no rule for it; stopped for a person")
@@ -570,6 +594,9 @@ def deck_edit_step(decider, visit, reading, request):
         return found
     if not reading.get("action"):
         return wait(f"the {word} button is not read")
+    if visit.frees < 2:
+        # 免费选卡的画面须连续两帧（没有价格、没有キャンセル），一帧读漏价格的付费列表不按动作按钮
+        return wait("a free pick: reading it once more before the action button")
     visit.pay = {"op": "edit", "kind": "deck_action", "baseline": {"card": name, "verb": word}, "frames": 0, "dispatched": None}
     answer = tap(reading["action"], f"{word} {name} (GHL {answer_row.get('policy', '')}: {answer_row.get('why', '')})"[:200], word,
                  checks + [{"roi": DETAIL_NAME_ROIS["list"], "text": base(name)}])

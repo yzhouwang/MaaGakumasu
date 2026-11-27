@@ -513,3 +513,112 @@ class CustomizePlanTest(unittest.TestCase):
         a = d.step("customize", {"screen": "list", "label": "特別指導", "p": 254, "cells": []}, custom_ids())
         self.assertEqual(a["choice"], "finish")
         self.assertEqual(d.decider.visit.ops["op1"]["status"], "skipped")
+
+
+# ---------------------------------------------------------------- 结果审查之后（GHL 的 docs/maagakumasu/NO_LLM.md §15）
+
+class ReviewFixesTest(unittest.TestCase):
+    def consult(self, ops, p=636):
+        d = Driver(self)
+        (d.mailbox / "ghl" / "plans.jsonl").write_text(json.dumps(plan_row("s1", ops, p), ensure_ascii=False) + "\n", encoding="utf-8")
+        return d
+
+    def test_a_service_priced_otherwise_than_the_plan_is_skipped(self):
+        # 付的是计划的价格：按钮上 125 P、计划 100 P，不打开列表，跳过该操作
+        d = self.consult([op("op1", "upgrade", "魅惑の視線", price=100)])
+        a = d.step("consult", main_screen(636, upgrade=(False, 125)))
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "skipped")
+        self.assertEqual((a["choice"], a["expect"]), ("tap", "終了"))
+
+    def test_a_service_whose_price_is_not_read_waits(self):
+        d = self.consult([op("op1", "upgrade", "魅惑の視線", price=100)])
+        self.assertEqual(d.step("consult", main_screen(636, upgrade=(False, None)))["choice"], "wait")
+
+    def test_a_refresh_needs_its_own_spendable_p_and_a_feasible_service_after_it(self):
+        # 刷新自己的 spendMin（可花的 P 至少 150）不够：跳过刷新
+        d = self.consult([op("op1", "refresh", price=0, spendMin=150), op("op2", "upgrade", "魅惑の視線", price=100, after=["op1"])], p=140)
+        d.step("consult", main_screen(140, upgrade=(True, 100), refreshes=1))
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "skipped")
+        # 刷新之后的服务另有未完成的前置操作：不可行，跳过刷新
+        d = self.consult([op("op0", "delete", "眠気", price=100), op("op1", "refresh", price=0),
+                          op("op2", "upgrade", "魅惑の視線", price=100, after=["op1", "op0"])], p=636)
+        d.decider.visit_for({"kind": "consult", "id": "r000", "context": {"session_key": "s1"}})
+        d.decider.last_kind = "consult"
+        d.decider.visit.seen = True
+        d.decider.visit.plan = rule_plans.pin_plan(d.decider, d.decider.visit, {"id": "r000"})
+        d.decider.visit.ops["op0"]["status"] = "skipped"
+        a = d.step("consult", main_screen(636, upgrade=(True, 100), remove=(True, 100), refreshes=1))
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "skipped")
+        self.assertNotEqual(a.get("op"), "op1")
+
+    def test_one_week_screen_frame_before_the_exit_is_not_done(self):
+        d = Driver(self)
+        d.step("consult", {"screen": "main", "label": "相談", "exit": None})
+        answers = [d.step("consult", {"screen": "left", "label": "中間まで"})["choice"] for _ in range(AWAY_FRAMES)]
+        self.assertEqual(answers, ["wait"] * (AWAY_FRAMES - 1) + ["done"])
+        # 中间有一帧相谈画面：重新计数
+        d = Driver(self)
+        d.step("consult", {"screen": "main", "label": "相談", "exit": None})
+        d.step("consult", {"screen": "left", "label": "中間まで"})
+        d.step("consult", {"screen": "main", "label": "相談", "exit": None})
+        self.assertEqual(d.step("consult", {"screen": "left", "label": "中間まで"})["choice"], "wait")
+
+    def test_stop_after_another_kind_leaves_by_l0_without_the_plan(self):
+        # --stop-after customize：相谈只按 L0 离开（有计划也不付款）
+        d = self.consult([op("op1", "upgrade", "魅惑の視線", price=100)])
+        d.decider.stop_after = "customize"
+        a = d.step("consult", main_screen(636))
+        self.assertEqual((a["choice"], a["expect"]), ("tap", "終了"))
+        self.assertIsNone(d.decider.visit.plan)
+
+    def test_stop_after_customize_stops_at_the_confirmed_exit(self):
+        d = Driver(self)
+        d.decider.stop_after = "customize"
+        screen = [{"id": n} for n in ("tap_grid", "customize", "execute", "back", "wait", "stop", "finish")]
+        d.step("customize", {"screen": "list", "label": "特別指導"}, screen)
+        left = [{"id": "done"}, {"id": "wait"}, {"id": "stop"}]
+        a = d.step("customize", {"screen": "left", "label": "中間まで"}, left)
+        self.assertEqual(a["choice"], "stop")
+        self.assertIn("--stop-after customize", a["reason"])
+        d = Driver(self)
+        d.step("customize", {"screen": "list", "label": "特別指導"}, screen)
+        self.assertEqual(d.step("customize", {"screen": "left", "label": "中間まで"}, left)["choice"], "done")
+
+    def test_stop_after_another_kind_keeps_the_games_drink_ticks_at_once_and_runs_no_deck_edit(self):
+        d = Driver(self)
+        d.decider.stop_after = "consult"
+        rows = drink_rows(("received", False, "やる気+3"), ("held", True, "好印象+3"), ("held", True, "元気+5"), ("held", True, "体力回復9"))
+        a = d.step("drink_keep", {"screen": "keep", "rows": rows, "keep": [351, 1143, 58, 33], "left": 0, "cut": False}, DRINK)
+        self.assertEqual((a["choice"], a["expect"]), ("keep", "残す"))
+        d = Driver(self)
+        d.decider.stop_after = "consult"
+        row = {"id": "r001", "task": "ghl/deck-edit", "op": "upgrade", "target": {"name": "魅惑の視線", "upgraded": False, "copies": "single"}}
+        (d.mailbox / "ghl" / "answers.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+        free = {"screen": "list_free", "label": "強化", "type": "strengthen", "selected": "魅惑の視線", "action": [348, 1141, 68, 39], "cells": cells()}
+        self.assertEqual(d.step("deck_edit", free)["choice"], "stop")
+
+    def test_a_toggle_whose_box_is_not_at_its_rows_height_stops(self):
+        d = Driver(self)
+        rows = [dict(r, box=[608, 300 + 150 * i, 44, 44]) for i, r in enumerate(DrinkKeepTest.rows)]
+        answer = {"id": "r001", "task": "ghl/drink-keep", "names": DrinkKeepTest.names, "values": DrinkKeepTest.values, "capacity": 3}
+        (d.mailbox / "ghl" / "answers.jsonl").write_text(json.dumps(answer, ensure_ascii=False) + "\n", encoding="utf-8")
+        reading = {"screen": "keep", "rows": [dict(r, ticked=t) for r, t in zip(rows, [False, True, True, True])], "keep": [351, 1143, 58, 33], "left": 0, "cut": False}
+        shifted = [dict(c, box=[608, 300 + 150 * i + 60, 44, 44]) if c["id"].startswith("toggle_") else c for i, c in enumerate(DRINK)]
+        self.assertEqual(d.step("drink_keep", reading, shifted)["choice"], "stop")
+        d = Driver(self)
+        (d.mailbox / "ghl" / "answers.jsonl").write_text(json.dumps(answer, ensure_ascii=False) + "\n", encoding="utf-8")
+        aligned = [dict(c, box=[608, 300 + 150 * i, 44, 44]) if c["id"].startswith("toggle_") else c for i, c in enumerate(DRINK)]
+        a = d.step("drink_keep", reading, aligned)
+        self.assertEqual((a["choice"], a["ticked"]), ("toggle_0", False))
+
+    def test_a_deck_edit_dialog_with_a_p_line_is_cancelled(self):
+        d = Driver(self)
+        row = {"id": "r001", "task": "ghl/deck-edit", "op": "delete", "target": {"name": "眠気", "upgraded": False, "copies": "single"}}
+        (d.mailbox / "ghl" / "answers.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+        free = {"screen": "list_free", "label": "削除", "type": "delete", "selected": "眠気", "action": [348, 1141, 68, 39], "cells": cells()}
+        self.assertEqual(d.step("deck_edit", free)["choice"], "wait")  # one free frame is not enough
+        a = d.step("deck_edit", free)
+        self.assertEqual((a["choice"], a["expect"]), ("tap", "削除"))
+        a = d.step("deck_edit", {"screen": "dialog", "label": "削除", "type": "delete", "confirm": CONFIRM, "cancel": CANCEL, "paid": True})
+        self.assertEqual((a["choice"], a["expect"]), ("tap", "キャンセル"))
+

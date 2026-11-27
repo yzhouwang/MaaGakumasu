@@ -76,6 +76,8 @@ class Visit:
         "mains": 0,
         # 上一个发出的输入所依据的画面签名，与等它变化的帧数（输入之后第一帧可能还是输入之前的画面）
         "sig": None, "stale": 0,
+        # 相谈：没有发出「終了」时连续读到行动选择画面的帧数（一帧读错不算离开）；卡牌编辑：连续读到免费选卡画面的帧数
+        "lefts": 0, "frees": 0,
     }
 
     def __init__(self, data):
@@ -201,6 +203,13 @@ class RuleDecider:
         except (OSError, ValueError, TypeError):
             return None
 
+    def l0_only(self, kind):
+        """
+        --stop-after 某种访问（受监督的单次访问）时，其余三种只按 L0 安全离开：相谈与特别指导不按计划付款，饮料保留只在游戏的
+        初始勾选完整时按「残す」，卡牌编辑停止（GHL 的 docs/maagakumasu/NO_LLM.md §15）。
+        """
+        return self.stop_after is not None and kind != self.stop_after
+
     def ghl_answers(self, task):
         """GHL 实况桥对 task 的答复（按请求 id）。"""
         rows = {}
@@ -284,9 +293,16 @@ class RuleDecider:
         own = screen in ("main", "list", "service_dialog", "exchange_dialog", "toast", "notice")
         if own:
             visit.seen = True
+            visit.lefts = 0
         if visit.seen and screen == "left" and not visit.pay:
-            # 见过相谈画面之后出现行动选择画面：相谈已经结束（正面的证据）
-            return {"choice": "done", "reason": "left the 相談 (the week screen)"}
+            # 见过相谈画面之后出现行动选择画面：相谈已经结束（正面的证据）。没有发出「終了」时须连续 AWAY_FRAMES 帧（一帧过渡画面
+            # 可能读成行动选择画面）
+            visit.lefts = (visit.lefts or 0) + 1
+            if visit.exit == "dispatched" or visit.lefts >= AWAY_FRAMES:
+                return {"choice": "done", "reason": "left the 相談 (the week screen)"}
+            return wait("the week screen before 終了 was sent: making sure the 相談 is over")
+        if screen != "left":
+            visit.lefts = 0
         if visit.exit == "dispatched":
             if not own:
                 visit.away += 1
@@ -303,7 +319,7 @@ class RuleDecider:
                     return stop("終了 did not leave the 相談")
                 visit.exit, visit.mains = None, 0
         if visit.seen and visit.exit is None:
-            plan = rule_plans.pin_plan(self, visit, request)
+            plan = None if self.l0_only("consult") else rule_plans.pin_plan(self, visit, request)
             if plan == "wait":
                 return wait("waiting for GHL's plan for this visit")
             if plan is not None:
@@ -350,7 +366,10 @@ class RuleDecider:
         screen = reading["screen"]
         if screen in ("list", "list_selected", "preview", "toast", "end_dialog", "notice"):
             visit.seen = True
-        if visit.seen and visit.exit is None and screen != "end_dialog":
+        if visit.seen and screen == "left" and "done" in ids:
+            # 处理在离开特别指导之后再问一次（严格模式）：两次独立的读取都说已离开，访问结束（--stop-after 据此停止）
+            return {"choice": "done", "reason": "left 特別指導"}
+        if visit.seen and visit.exit is None and screen != "end_dialog" and not self.l0_only("customize"):
             plan = rule_plans.pin_plan(self, visit, request)
             if plan == "wait":
                 return wait("waiting for GHL's plan for this visit")
@@ -419,7 +438,7 @@ class RuleDecider:
             st["ticks"][offset + index] = row["ticked"]
         # 2. 目标：GHL 的答复（各行饮料名与各饮料的价值），保留价值最高的 capacity 瓶
         if st["target"] is None:
-            target, why = self.drink_target(visit, st)
+            target, why = (None, f"--stop-after {self.stop_after}: L0 only") if self.l0_only("drink_keep") else self.drink_target(visit, st)
             if target is None and why == "wait":
                 if self.clock() - (visit.started or self.clock()) < GHL_WAIT:
                     return wait("waiting for GHL's drink-keep answer")
@@ -444,6 +463,10 @@ class RuleDecider:
                 candidate = f"toggle_{index}"
                 if candidate not in ids:
                     return stop(f"drink keep: check box {index + 1} is not offered")
+                # Agent 与读取各自找勾选框：候选按序号对应，须与这一行的勾选框同一高度，否则不切换（NO_LLM.md §15）
+                box = next((item.get("box") for item in request["candidates"] if item["id"] == candidate), None)
+                if box and row.get("box") and abs((box[1] + box[3] / 2) - (row["box"][1] + row["box"][3] / 2)) > 15:
+                    return stop(f"drink keep: check box {index + 1} is not at the height of row {index + 1}")
                 return {"choice": candidate, "reason": f"{'tick' if target[offset + index] else 'untick'} {row['text'][:24]}", "checks": title, "ticked": row["ticked"]}
         hidden = [m for m in range(len(merged)) if not offset <= m < offset + len(rows) and st["ticks"][m] != target[m]]
         if hidden:
