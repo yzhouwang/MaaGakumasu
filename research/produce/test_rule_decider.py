@@ -530,6 +530,13 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertEqual(d.decider.visit.ops["op1"]["status"], "skipped")
         self.assertEqual((a["choice"], a["expect"]), ("tap", "終了"))
 
+    def test_a_service_cheaper_than_planned_is_paid_at_the_screens_price(self):
+        # 计划按前面的服务都做了定价（125）；前面的被跳过时按钮仍是 100：可以付，按画面的价格核对之后的步骤
+        d = self.consult([op("op1", "upgrade", "魅惑の視線", price=125)])
+        a = d.step("consult", main_screen(636, upgrade=(False, 100)))
+        self.assertEqual((a["choice"], a["expect"]), ("tap", "強化"))
+        self.assertEqual(d.decider.visit.price, 100)
+
     def test_a_service_whose_price_is_not_read_waits(self):
         d = self.consult([op("op1", "upgrade", "魅惑の視線", price=100)])
         self.assertEqual(d.step("consult", main_screen(636, upgrade=(False, None)))["choice"], "wait")

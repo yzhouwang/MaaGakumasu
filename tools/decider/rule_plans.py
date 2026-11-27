@@ -306,12 +306,13 @@ def consult_op(decider, visit, op, reading):
             return wait(f"{op['id']}: the {word} button or P is not read")
         if button.get("used"):
             return skip(visit, op, f"{word} shows 交換済")
-        # 付的是计划的价格：按钮上读到的价格须与计划相同，读不到就等，不同就跳过（NO_LLM.md §5.1）
+        # 不付比计划更多的 P：按钮上读到的价格高于计划就跳过，读不到就等。低于计划可以付（计划按前面的服务都做了定价，前面的被跳过时
+        # 服务的价格没有涨上去；之后的 P 仍须 ≥ keep）（NO_LLM.md §5.1、§15）
         price = button.get("price")
         if price is None:
             return wait(f"{op['id']}: the {word} button's price is not read")
-        if op.get("price") is not None and price != op["price"]:
-            return skip(visit, op, f"{word} asks {price} P, the plan says {op['price']}")
+        if op.get("price") is not None and price > op["price"]:
+            return skip(visit, op, f"{word} asks {price} P, more than the plan's {op['price']}")
         ok, why = spendable_ok(op, p, price)
         if not ok:
             return skip(visit, op, why)
