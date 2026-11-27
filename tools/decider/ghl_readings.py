@@ -45,6 +45,8 @@ OFFER_TITLE_ROI = [120, 485, 480, 55]
 LEGEND_TITLE_ROI = [185, 100, 430, 50]
 # 行动选择画面：左上角距考试的周数，三维下方的成长加成。
 WEEK_COUNTER_ROI = [30, 25, 175, 115]
+# 周数标签的数字行（「4週」），整行识别不检测：整块读取时粗体的「4」常被漏掉（「最終まで週」），「7」读成「77」
+WEEK_DIGITS_ROI = [55, 80, 110, 55]
 WEEK_BONUS_ROI = [150, 740, 420, 40]
 # 特别指导与相谈画面顶部的 P 点数。
 P_COUNTER_ROI = [330, 88, 110, 50]
@@ -243,16 +245,26 @@ def consult_reading(vision, rewards, mailbox, request):
     return fields
 
 
-def week_fields(counter_items, bonus_items):
-    """行动选择画面的周数标签与成长加成文字 → 周数（中间考试前为第 10 − N 周，之后为第 18 − N 周）、标签与三维成长加成。"""
+def week_fields(counter_items, bonus_items, digit_items=None):
+    """
+    行动选择画面的周数标签与成长加成文字 → 周数（中间考试前为第 10 − N 周，之后为第 18 − N 周）、标签与三维成长加成。
+
+    digit_items 为数字行单独整行识别的结果（WEEK_DIGITS_ROI）：考试由整块标签定，N 先取数字行，读不到再取整块标签；两者都读到
+    且得出不同的周时记为未读（GHL 的 docs/maagakumasu/NO_LLM.md §19）。
+    """
     label = "".join(item["text"] for item in counter_items)
-    # 整个数字：「107週」不能只取后两位当作 7 周
-    match = re.search(r"(\d+)週", label)
     exam_week = 18 if "最終" in label else 10 if "中間" in label else None
-    week = exam_week - int(match.group(1)) if match and exam_week else None
-    # 读错的数字（「中間まで7週」读成「中間まで77週1」得 −67 周）：不是考试前的周时记为未读，标签照记
-    if week is not None and not (1 if exam_week == 10 else 11) <= week < exam_week:
-        week = None
+
+    def week_of(text):
+        # 整个数字：「107週」不能只取后两位当作 7 周
+        match = re.search(r"(\d+)週", text)
+        week = exam_week - int(match.group(1)) if match and exam_week else None
+        # 读错的数字（「中間まで7週」读成「中間まで77週1」得 −67 周）：不是考试前的周时记为未读，标签照记
+        return week if week is not None and (1 if exam_week == 10 else 11) <= week < exam_week else None
+
+    whole = week_of(label)
+    line = week_of("".join(item["text"] for item in digit_items if item["confidence"] >= 0.6)) if digit_items else None
+    week = whole if line is None else line if whole is None or whole == line else None
     bonus = []
     for item in sorted(bonus_items, key=lambda item: item["box"][0]):
         match = re.search(r"(\d+(?:\.\d)?)%", item["text"])
@@ -382,7 +394,8 @@ def week_reading(vision, mailbox, request):
     from produce.analysis import normalized_image
 
     array = normalized_image(read_image(mailbox / request["frame"]))
-    fields = week_fields(texts(vision, array, WEEK_COUNTER_ROI), texts(vision, array, WEEK_BONUS_ROI))
+    digits = [dict(item, text=unicodedata.normalize("NFKC", item["text"]).strip()) for item in vision._read_title(array, WEEK_DIGITS_ROI, only_rec=True)]
+    fields = week_fields(texts(vision, array, WEEK_COUNTER_ROI), texts(vision, array, WEEK_BONUS_ROI), digits)
     reader = vision.state_reader
     return dict(fields, resources=request.get("state") or {}, items=reader.held_items(array), drinks=reader.held_drinks(array))
 

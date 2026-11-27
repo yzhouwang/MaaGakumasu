@@ -94,6 +94,19 @@ class WeekFieldsTest(unittest.TestCase):
             fields = week_fields([token(label, [40, 30, 150, 60])], [])
             self.assertEqual((fields["week"], fields["counter"]), (None, label), label)
 
+    def test_the_digit_line_read_alone_gives_the_week(self):
+        # 存档中 140 个周画面的 4 个：整块读取漏掉粗体的「4」（「最終まで週」）或把「7」读成「77」，数字行单独读到「4週」「7週」。
+        line = lambda text: [token(text, [10, 5, 80, 45])]
+        self.assertEqual(week_fields([token("最終まで週", [40, 30, 150, 60])], [], line("4週"))["week"], 14)
+        self.assertEqual(week_fields([token("中間まで77週", [40, 30, 150, 60])], [], line("7週"))["week"], 3)
+        # 数字行读不到：取整块标签；两者都读到而不同：未读
+        self.assertEqual(week_fields([token("最終まで4週", [40, 30, 150, 60])], [], line("週"))["week"], 14)
+        self.assertEqual(week_fields([token("最終まで4週", [40, 30, 150, 60])], [], [])["week"], 14)
+        self.assertIsNone(week_fields([token("最終まで4週", [40, 30, 150, 60])], [], line("5週"))["week"])
+        # 低置信度的数字行不用；没有考试字样时没有周
+        self.assertEqual(week_fields([token("最終まで4週", [40, 30, 150, 60])], [], [token("5週", [10, 5, 80, 45], 0.3)])["week"], 14)
+        self.assertIsNone(week_fields([token("まで週", [40, 30, 150, 60])], [], line("4週"))["week"])
+
     def test_growth_bonus_left_to_right(self):
         bonus = [token("26.0%", [300, 745, 60, 30]), token("22.7%", [160, 745, 60, 30]), token("37.3%", [440, 745, 60, 30])]
         self.assertEqual(week_fields([], bonus)["bonus"], {"Vo": 22.7, "Da": 26.0, "Vi": 37.3})
