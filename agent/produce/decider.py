@@ -55,6 +55,18 @@ def _write_atomic(path: Path, data: bytes):
     os.replace(temporary, path)
 
 
+# 逐步画面（各有回执）：consumed 在行动之后由回执写；其余种类的 consumed 在采用答复时写
+RECEIPT_KINDS = ("consult", "customize", "drink_keep", "deck_edit")
+
+
+class RunStopped(Exception):
+    """
+    严格模式（--no-llm）下的停止结果（GHL 的 docs/maagakumasu/NO_LLM.md §16、STAGE2_PLAN_V2 §5.2 L0）：答复超时、无效、决策者要求停止、
+    请求写不进信箱，或停止闩已落下。不同于 fallback：ask() 不返回 None 让调用方执行原有逻辑，而是写下 stopped.json、落下停止闩并
+    抛出本异常；动作因此失败，runner 看到 stopped.json 即停止任务。
+    """
+
+
 class ExternalDecider:
     _counter = itertools.count(1)
     _cached = None
@@ -114,6 +126,10 @@ class ExternalDecider:
         """
         if not candidates:
             return None
+        strict = self.strict
+        if strict and STOP["latched"]:
+            # 停止闩已落下（本进程停过，或载入时信箱中已有 stopped.json）：不再提出请求，也不让调用方执行原有逻辑
+            raise RunStopped(STOP.get("reason") or "停止闩已落下")
         request_id = f"{self.session}-{next(self._counter):05d}"
         frame = f"frames/{request_id}.png"
         try:
@@ -135,12 +151,14 @@ class ExternalDecider:
             }
             _write_atomic(self.mailbox / "requests" / f"{request_id}.json", json.dumps(request, ensure_ascii=False, indent=1).encode("utf-8"))
         except Exception:
+            if strict:
+                logger.exception("外部决策请求写入失败")
+                self._stop_run(request_id, kind, "严格模式：请求写不进信箱")
             logger.exception("外部决策请求写入失败，使用原有逻辑")
             return None
 
         logger.info(f"外部决策：等待 {kind} 答复 {request_id}（{len(candidates)} 个候选）")
         response_path = self.mailbox / "responses" / f"{request_id}.json"
-        strict = self.strict
         deadline = time.time() + (min(self.timeout, self.STRICT_TIMEOUT) if strict else self.timeout)
         while time.time() < deadline:
             if stopping and stopping():
@@ -152,15 +170,21 @@ class ExternalDecider:
                 except (OSError, ValueError):
                     time.sleep(POLL_INTERVAL)
                     continue
+                if strict and response.get("stop"):
+                    # 决策者要求停止（读取失败、GHL 不可达等，NO_LLM.md §16）：没有可用的候选也不执行原有逻辑
+                    self._stop_run(request_id, kind, f"决策者要求停止：{response.get('reason', '')}")
                 chosen = next((item for item in candidates if item["id"] == response.get("choice")), None)
                 if chosen is None:
+                    if strict:
+                        self._stop_run(request_id, kind, f"严格模式：答复无效（{response.get('choice')}）")
                     logger.warning(f"外部决策答复无效（{response.get('choice')}），使用原有逻辑")
                     self._consumed(request_id, None, "invalid")
                     return None
                 logger.success(f"外部决策：{kind} 选择 {chosen['id']}（{chosen.get('label', '')}）{response.get('reason', '')[:80]}")
-                if not strict:
-                    # 严格模式下 consumed 在行动之后由回执写（record_receipt），只写一次
-                    self._consumed(request_id, chosen["id"], "decider")
+                if not strict or kind not in RECEIPT_KINDS:
+                    # 严格模式下逐步画面的 consumed 在行动之后由回执写（record_receipt），只写一次；其余种类此时写下实际采用的选择
+                    # 与答复的来源（ghl、harness-rule 等，NO_LLM.md §16：每个实际采用的动作都有记录）
+                    self._consumed(request_id, chosen["id"], "decider", via=response.get("source"))
                 result = {**chosen, "reason": response.get("reason", ""), "request_id": request_id}
                 if isinstance(response.get("x"), int) and isinstance(response.get("y"), int):
                     result["point"] = [response["x"], response["y"]]
@@ -172,6 +196,8 @@ class ExternalDecider:
                         result[key] = response[key]
                 return result
             time.sleep(POLL_INTERVAL)
+        if strict:
+            self._stop_run(request_id, kind, f"严格模式：{min(self.timeout, self.STRICT_TIMEOUT):g} 秒内没有答复")
         logger.warning(f"外部决策超时（{self.timeout:.0f} 秒），使用原有逻辑")
         self._consumed(request_id, None, "timeout")
         return None
@@ -237,10 +263,21 @@ class ExternalDecider:
         except Exception:
             logger.exception("停止记录写入失败")
 
-    def _consumed(self, request_id: str, choice, source: str):
+    def _stop_run(self, request_id, kind: str, reason: str):
+        """严格模式的停止结果：consumed 记为 stopped（不是 fallback），写 stopped.json，落下停止闩，抛出 RunStopped。"""
+        logger.error(f"{kind}：停止任务，请手动处理：{reason}")
+        self._consumed(request_id, None, "stopped")
+        if not STOP["latched"]:
+            self.record_stop(request_id, kind, reason)
+        STOP["latched"], STOP["reason"] = True, STOP.get("reason") or reason
+        raise RunStopped(reason)
+
+    def _consumed(self, request_id: str, choice, source: str, via=None):
         """记录实际采用的结果；写入失败只记日志，不影响本次决策。"""
         try:
             record = {"id": request_id, "choice": choice, "source": source, "at": time.time()}
+            if via:
+                record["via"] = via
             _write_atomic(self.mailbox / "consumed" / f"{request_id}.json", json.dumps(record, ensure_ascii=False).encode("utf-8"))
         except Exception:
             logger.exception("外部决策采用记录写入失败")

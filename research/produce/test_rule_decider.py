@@ -309,7 +309,34 @@ class NoLlmDeciderTest(unittest.TestCase):
         self.assertEqual((a["choice"], a["source"]), ("card_1", "ghl"))
         self.assertEqual((b["choice"], b["source"]), ("skip", "ghl"))
         self.assertIn("reference", b["ghl"])
-        self.assertEqual((c["choice"], c["source"]), ("card_0", "fallback"))
+        # GHL 在时限内没有答复：停止，不回退原有逻辑（NO_LLM.md §16）
+        self.assertEqual((c["choice"], c["source"], c["stop"]), (None, "stop", True))
+        self.run_mock.assert_not_called()
+
+    def test_without_ghl_the_four_other_kinds_stop_or_take_the_logged_harness_rule(self):
+        # 停止：GHL 不可达（时限内没有答复）、GHL 跳过（读取失败）。有记录的 Harness 规则：GHL 的参照策略的选择不在候选中
+        requests = {
+            "battle": {"kind": "battle", "candidates": [{"id": "card_0"}, {"id": "card_1"}], "fallback": "card_0"},
+            "week": {"kind": "week", "candidates": [{"id": "rest"}, {"id": "lesson_vo"}], "fallback": "rest"},
+            "reward": {"kind": "reward", "candidates": [{"id": "reward_1"}, {"id": "reward_2"}], "fallback": "reward_1"},
+            "class_option": {"kind": "class_option", "candidates": [{"id": "vo"}, {"id": "da"}], "fallback": "vo"},
+        }
+        tasks = {"battle": "ghl/battle-exam", "week": "ghl/week", "reward": "ghl/reward", "class_option": "ghl/class"}
+        decider = self.decider()
+        for kind, request in requests.items():
+            request = dict(request, frame="frames/x.png")
+            skipped = {"id": f"{kind}-skip", "task": tasks[kind], "skip": "week not read (since 1-1-1)"}
+            off = {**ghl(tasks[kind], {"1": 1.0}, {"1": "not_a_candidate"}, id=f"{kind}-ref", ref={"policy": "B1v2", "key": "1"}), "decider": {"error": "timeout"}}
+            with open(self.mailbox / "ghl" / "answers.jsonl", "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(skipped) + "\n" + json.dumps(off) + "\n")
+            unreachable = self.handle(decider, f"{kind}-none", request)
+            failed_read = self.handle(decider, f"{kind}-skip", request)
+            rule = self.handle(decider, f"{kind}-ref", request)
+            self.assertEqual((unreachable["source"], unreachable["stop"], unreachable["choice"]), ("stop", True, None), kind)
+            self.assertEqual((failed_read["source"], failed_read["stop"]), ("stop", True), kind)
+            self.assertIn("week not read", failed_read["reason"])
+            self.assertEqual((rule["source"], rule["choice"]), ("harness-rule", request["fallback"]), kind)
+            self.assertNotIn("stop", rule)
         self.run_mock.assert_not_called()
 
     def test_the_four_kinds_go_to_the_rule_decider(self):

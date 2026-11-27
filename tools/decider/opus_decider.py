@@ -129,6 +129,22 @@ def read_ghl_plans(path: Path) -> dict:
     return plans
 
 
+def no_llm_response(request: dict, why: str, reference):
+    """
+    --no-llm 下 battle、week、reward、class_option 没有 GHL 的选择时的答复（GHL 的 docs/maagakumasu/NO_LLM.md §16）：
+    - GHL 在时限内没有答复（实况桥不可达或卡住），或 GHL 跳过了这一请求（读取失败：周画面没读到、手牌在发牌中等）：停止，
+      答复带 stop，choice 为空（Agent 不执行原有逻辑，写 stopped.json）；
+    - 否则（GHL 的决策模型没有答复、其选择不在候选中）：先取 GHL 参照策略在同一行的选择；仍没有时取 Harness 自己的规则
+      （请求的 fallback），作为一次有记录的决策（source harness-rule），不是超时或无效答复之后的回退。
+    """
+    if why.startswith("no GHL answer within") or why.startswith("GHL skipped"):
+        return {"id": request["id"], "choice": None, "stop": True, "reason": f"no LLM: {why}; stopped for a person", "source": "stop"}
+    chosen = reference(request)
+    if chosen:
+        return {"id": request["id"], "choice": chosen["choice"], "reason": chosen["reason"], "source": "ghl", "ghl": f"reference; {why}"}
+    return {"id": request["id"], "choice": request.get("fallback"), "reason": f"no LLM; the harness's own rule ({why})", "source": "harness-rule"}
+
+
 def ghl_choice(answer: dict, request: dict, scope: set, policy: str = "decider", lesson_drinks: bool = False):
     """
     GHL 对请求的选择：范围内、且有本请求的候选可执行时返回 {"choice", "reason"}，否则返回 (None, 原因)。
@@ -576,7 +592,9 @@ class Decider:
                     for key in ("x", "y", "expect", "checks"):
                         response.pop(key, None)
                 else:
-                    response = {"id": request["id"], "choice": request.get("fallback"), "reason": f"rule answer {wanted!r} is not a candidate", "source": "fallback"}
+                    # 没有 wait 可答：停止，不回退原有逻辑（NO_LLM.md §16）
+                    response = {"id": request["id"], "choice": None, "stop": True, "reason": f"rule answer {wanted!r} is not a candidate, and wait is not offered",
+                                "source": "stop"}
             self.finish(path, request, {}, "", response)
             return
         if self.args.ghl:
@@ -589,11 +607,7 @@ class Decider:
                 return
             ghl_note = why
             if getattr(self.args, "no_llm", False):
-                chosen = self.ghl_reference(request)
-                if chosen:
-                    response = {"id": request["id"], "choice": chosen["choice"], "reason": chosen["reason"], "source": "ghl", "ghl": f"reference; {why}"}
-                else:
-                    response = {"id": request["id"], "choice": request.get("fallback"), "reason": f"no LLM; {why}", "source": "fallback"}
+                response = no_llm_response(request, why, self.ghl_reference)
                 self.finish(path, request, {}, "", response)
                 return
             if self.args.ghl_only:

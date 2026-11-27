@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "agent"), str(ROOT / "tools" / "decider")]
 import custom.action.produce as produce_actions
 from opus_decider import HANDOFF_KEEP, HANDOFF_LINES, HANDOFF_LINE_CHARS, Decider, ghl_choice, parse_args, read_ghl_plans, read_ghl_answers
+import produce.decider as produce_decider
 from produce.decider import STOP, ExternalDecider, _next_session, run_interactive
 
 IMAGE = np.zeros((1280, 720, 3), dtype=np.uint8)
@@ -404,6 +405,120 @@ class CustomizeLoopTest(unittest.TestCase):
         result, game, clicks, requests = self.run_customize([], exit_visible=False, MAX_STEPS=2, LEAVE_STEPS=2)
         self.assertTrue(result)
         self.assertEqual((clicks, len(requests)), ([(360, 985)] * 4, 2))
+
+
+class StrictStopTest(unittest.TestCase):
+    """
+    严格模式（--no-llm）的停止结果，八种请求（GHL 的 docs/maagakumasu/NO_LLM.md §16、STAGE2_PLAN_V2 §5.4 (d)）：答复超时（决策者不可达）、
+    无效或过时的答复（不在候选中）、决策者要求停止（读取失败、GHL 不可达）都写 stopped.json、consumed 记为 stopped、落下停止闩并抛出
+    RunStopped，不返回 None 让调用方执行原有逻辑；之后不再提出请求；重新载入（重启、继续）时信箱中已有 stopped.json 也一样。
+    """
+
+    KINDS = ("battle", "week", "reward", "class_option", "consult", "customize", "drink_keep", "deck_edit")
+
+    def setUp(self):
+        root = ROOT / "debug/research/produce/tests"
+        root.mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix="strict_", dir=root)
+        self.addCleanup(temporary.cleanup)
+        self.mailbox = Path(temporary.name)
+        (self.mailbox / "mode.json").write_text(json.dumps({"protocol": "no-llm-v1", "strict": True}), encoding="utf-8")
+        self.config = {"enabled": True, "kinds": list(self.KINDS), "timeout_s": 600, "mailbox": str(self.mailbox.relative_to(ROOT))}
+        STOP.update(latched=False, reason=None)
+        self.addCleanup(STOP.update, latched=False, reason=None)
+        patcher = mock.patch.object(ExternalDecider, "STRICT_TIMEOUT", 0.3)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.candidates = [{"id": "a", "label": "a", "box": [1, 2, 3, 4]}, {"id": "wait", "label": "wait", "box": [0, 0, 0, 0]}]
+
+    def decider(self):
+        return ExternalDecider(self.config)
+
+    def respond(self, response):
+        old = {path.name for path in (self.mailbox / "requests").glob("*.json")}
+
+        def responder():
+            for _ in range(100):
+                for path in (self.mailbox / "requests").glob("*.json"):
+                    if path.name not in old and not (self.mailbox / "responses" / path.name).exists():
+                        (self.mailbox / "responses").mkdir(exist_ok=True)
+                        (self.mailbox / "responses" / path.name).write_text(json.dumps({"id": path.stem, **response}), encoding="utf-8")
+                        return
+                time.sleep(0.02)
+
+        thread = threading.Thread(target=responder)
+        thread.start()
+        self.addCleanup(thread.join)
+
+    def stopped_run(self, kind, response=None):
+        """一次提问：答复为 response（None 为不答）；返回停止原因，并检查停止的记录与 consumed。"""
+        STOP.update(latched=False, reason=None)
+        (self.mailbox / "stopped.json").unlink(missing_ok=True)
+        if response is not None:
+            self.respond(response)
+        with self.assertRaises(produce_decider.RunStopped) as caught:
+            self.decider().ask(kind, IMAGE, self.candidates, fallback="a")
+        self.assertTrue(STOP["latched"])
+        record = json.loads((self.mailbox / "stopped.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["kind"], kind)
+        newest = sorted((self.mailbox / "consumed").glob("*.json"))[-1]
+        self.assertEqual(json.loads(newest.read_text(encoding="utf-8"))["source"], "stopped")
+        return str(caught.exception)
+
+    def test_every_kind_stops_on_a_timeout_an_invalid_answer_and_a_decider_stop(self):
+        for kind in self.KINDS:
+            self.assertIn("没有答复", self.stopped_run(kind), kind)
+            self.assertIn("答复无效", self.stopped_run(kind, {"choice": "card_9"}), kind)
+            self.assertIn("week not read", self.stopped_run(kind, {"choice": None, "stop": True, "reason": "GHL skipped: week not read"}), kind)
+
+    def test_after_a_stop_no_request_is_made(self):
+        self.stopped_run("battle")
+        before = len(list((self.mailbox / "requests").glob("*.json")))
+        for kind in self.KINDS:
+            with self.assertRaises(produce_decider.RunStopped):
+                self.decider().ask(kind, IMAGE, self.candidates, fallback="a")
+        self.assertEqual(len(list((self.mailbox / "requests").glob("*.json"))), before)
+
+    def test_a_restart_or_resume_with_stopped_json_stays_stopped(self):
+        # 另一个进程（watchdog 重启的 Agent、RESUME）载入配置时信箱中已有 stopped.json：落下停止闩，不提出请求
+        self.stopped_run("week")
+        STOP.update(latched=False, reason=None)
+        config = self.mailbox / "decider.json"
+        config.write_text(json.dumps(self.config), encoding="utf-8")
+        with mock.patch.object(produce_decider, "CONFIG_PATH", config):
+            ExternalDecider._cached, ExternalDecider._cached_mtime = None, None
+            loaded = ExternalDecider.load()
+            self.addCleanup(setattr, ExternalDecider, "_cached_mtime", None)
+            self.assertTrue(STOP["latched"])
+            before = len(list((self.mailbox / "requests").glob("*.json")))
+            with self.assertRaises(produce_decider.RunStopped):
+                loaded.ask("battle", IMAGE, self.candidates, fallback="a")
+            self.assertEqual(len(list((self.mailbox / "requests").glob("*.json"))), before)
+
+    def test_a_valid_answer_is_logged_with_its_source(self):
+        # 不用回执的种类在采用答复时写 consumed，记下答复的来源（ghl、harness-rule）；逐步画面仍由回执写
+        self.respond({"choice": "a", "source": "harness-rule"})
+        chosen = self.decider().ask("battle", IMAGE, self.candidates, fallback="a")
+        self.assertEqual(chosen["id"], "a")
+        record = json.loads(next((self.mailbox / "consumed").glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual((record["choice"], record["source"], record["via"]), ("a", "decider", "harness-rule"))
+        self.respond({"choice": "a", "source": "rule"})
+        self.decider().ask("consult", IMAGE, self.candidates, fallback="a")
+        self.assertEqual(len(list((self.mailbox / "consumed").glob("*.json"))), 1)
+
+    def test_the_runner_finds_the_stop_file_only_when_the_decider_is_enabled(self):
+        sys.path.insert(0, str(ROOT / "tools" / "headless"))
+        import run as runner
+
+        root = self.mailbox / "root"
+        (root / "config").mkdir(parents=True)
+        (root / "config" / "decider.json").write_text(json.dumps({"enabled": True, "mailbox": "mb"}), encoding="utf-8")
+        self.assertEqual(runner.stop_file(root), root / "mb" / "stopped.json")
+        (root / "config" / "decider.json").write_text(json.dumps({"enabled": False}), encoding="utf-8")
+        self.assertIsNone(runner.stop_file(root))
+        (root / "mb").mkdir()
+        (root / "mb" / "stopped.json").write_text(json.dumps({"kind": "battle", "id": "r1", "reason": "x"}), encoding="utf-8")
+        self.assertEqual(runner.stop_reason(root / "mb" / "stopped.json"), "battle r1: x")
 
 
 class ConsultStrictRouteTest(unittest.TestCase):

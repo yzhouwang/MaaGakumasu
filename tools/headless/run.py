@@ -163,6 +163,28 @@ def watch_screencap_children(timeout: float, stop: threading.Event):
         first_seen = {pid: seen for pid, seen in first_seen.items() if pid in alive}
 
 
+def stop_file(root: Path = ROOT):
+    """
+    外部决策信箱中的 stopped.json（config/decider.json 启用时）：Agent 或规则决策者为等人处理而停止时写下
+    （GHL 的 docs/maagakumasu/NO_LLM.md §6、§16）。没有启用外部决策时为 None。
+    """
+    try:
+        config = json.loads((root / "config" / "decider.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if config.get("enabled") is not True:
+        return None
+    return root / config.get("mailbox", "debug/decider/mailbox") / "stopped.json"
+
+
+def stop_reason(path) -> str:
+    try:
+        record = json.loads(Path(path).read_text(encoding="utf-8"))
+        return f"{record.get('kind')} {record.get('id')}: {record.get('reason')}"
+    except (OSError, ValueError, AttributeError):
+        return "stopped.json"
+
+
 def find_device(serial: str):
     from maa.toolkit import Toolkit
 
@@ -242,6 +264,11 @@ def main():
         tasker.bind(resource, controller)
         if not tasker.inited:
             raise SystemExit("Tasker 初始化失败")
+        stopped = stop_file()
+        if stopped is not None and stopped.exists():
+            # 上一次为等人处理而停止，人还没有移除 stopped.json：不开始任务
+            print(f"停止：{stop_reason(stopped)}（移除 {stopped} 之后再开始）", flush=True)
+            sys.exit(3)
         started = time.time()
         job = tasker.post_task(task["entry"], override)
         # 后台启动（nohup … &）时 SIGINT 默认被忽略；显式把 SIGINT/SIGTERM 转为中断，保证能安全停止任务
@@ -250,6 +277,11 @@ def main():
         try:
             # 轮询而不是阻塞在原生 wait() 中，保证 Ctrl+C / SIGINT 能被及时处理
             while not job.done:
+                if stopped is not None and stopped.exists():
+                    # Agent 或规则决策者写下了 stopped.json：停止任务（不论哪一种请求、哪一条路径），以非零状态退出
+                    print(f"停止：{stop_reason(stopped)}", flush=True)
+                    tasker.post_stop().wait()
+                    sys.exit(3)
                 time.sleep(0.5)
         except KeyboardInterrupt:
             print("收到中断，停止任务…", flush=True)
