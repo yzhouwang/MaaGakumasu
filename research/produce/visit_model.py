@@ -31,7 +31,15 @@ FAULTS = (
     # 贵一档；特别指导：该选项贵 30）、付款点击之后回执之前崩溃（crash_unlogged）与点击之前崩溃（crash_before_tap，两者都无回执，
     # 决策者重建）。后两种由 eval_visit_model.py 落实，模型本身不变。
     "sold_out", "price_changed", "crash_unlogged", "crash_before_tap",
+    # 第一次付款被游戏用在了另一张卡上（提示条点名那张卡，P 照扣）：执行器应停止，这一付款未定（计划 §5.3 第 2、4 条）
+    "wrong_target",
 )
+
+
+def other_card(deck, name, upgrade=False):
+    """wrong_target 时游戏实际用到的卡：牌组顺序中第一张与目标不同名的卡（强化时只取未强化的）。"""
+    plain = name.rstrip("+")
+    return next((c["name"] for c in deck if c["name"].rstrip("+") != plain and not (upgrade and c["name"].endswith("+"))), None)
 
 
 def first_op(case, kinds):
@@ -93,6 +101,7 @@ class ConsultModel:
         self.first_main = True
         self.dropped = False
         self.misnamed = False
+        self.wronged = False
         ops = (case.get("plan") or {}).get("ops") or []
         self.absent = None
         if fault == "card_absent":
@@ -212,6 +221,10 @@ class ConsultModel:
                 price = self.prices[self.service]
                 card = self.selected
                 verb = "強化" if self.service == "upgrade" else "削除"
+                if self.fault == "wrong_target" and not self.wronged:
+                    self.wronged = True
+                    other = other_card(self.deck, card["name"], self.service == "upgrade")
+                    card = next((c for c in self.deck if c["name"] == other), card)
                 self.payments.append((self.service, card["name"], price))
                 if self.fault == "payment_lost":
                     # 付款画面停住：P 与按钮都不变（证据迟迟不来）
@@ -254,6 +267,7 @@ class CustomizeModel:
         self.scroll = 0
         self.frames = 0
         self.dropped = False
+        self.wronged = False
         self.first_view = True
         # 价格：计划给出的各选项依次的价格，此外每级 +30
         self.prices = {}
@@ -381,6 +395,15 @@ class CustomizeModel:
             card = self.selected
             option = card["options"][self.option]
             price = self.price(card, option)
+            if self.fault == "wrong_target" and not self.wronged:
+                # 游戏把这次改造记在另一张卡上：提示条点名那张卡，P 照扣，选中的卡不变
+                self.wronged = True
+                other = other_card(self.deck, card["name"])
+                if other is not None:
+                    self.payments.append(("customize", other, option, price))
+                    self.p -= price
+                    self.screen, self.toast, self.option = "toast", f"{other}をカスタマイズしました", None
+                    return True
             self.payments.append(("customize", card["name"], option, price))
             self.p -= price
             card["c11n"][option] = card["c11n"].get(option, 0) + 1
@@ -460,6 +483,11 @@ def oracle(case, fault="none"):
                 continue
             if fault == "crash_before_tap" and not payments:
                 return crashed(status, payments, p, op, ops)
+            if fault == "wrong_target" and not any(item[0] != "refresh" for item in payments):
+                other = other_card(state["deck"], op["card"], service == "upgrade")
+                if other is not None:
+                    payments.append((service, other, price))
+                    return crashed(status, payments, p - price, op, ops)
             payments.append((service, op["card"], price))
             if fault == "payment_lost":
                 # 付款之后证据迟迟不来：停止；其后的操作都没有做到（todo）
@@ -497,6 +525,11 @@ def oracle(case, fault="none"):
             continue
         if fault == "crash_before_tap" and not payments:
             return crashed(status, payments, p, op, ops)
+        if fault == "wrong_target" and not payments:
+            other = other_card(state["deck"], name)
+            if other is not None:
+                payments.append(("customize", other, option, price))
+                return crashed(status, payments, p - price, op, ops)
         payments.append(("customize", name, option, price))
         status[op["id"]] = "done"
         p -= price
@@ -508,7 +541,7 @@ def oracle(case, fault="none"):
 def crashed(status, payments, p, op, ops):
     """
     crash_before_tap：第一次付款的点击没有发出，Agent 与决策者都重启，没有回执。决策者按可能已发出处理、只观察；证据不来，期限到了
-    停止。这一操作未定，其后的都没有做（todo）。
+    停止。wrong_target：游戏把付款用在了另一张卡上，提示条与计划不符，停止。两者都是这一操作未定，其后的都没有做（todo）。
     """
     status[op["id"]] = "unresolved"
     for later in ops:
@@ -521,12 +554,12 @@ def case_faults(case):
     ops = (case.get("plan") or {}).get("ops") or []
     kinds = {op["op"] for op in ops}
     if case["kind"] == "customize":
-        extra = ["sold_out", "price_changed", "crash_unlogged", "crash_before_tap"]
+        extra = ["sold_out", "price_changed", "crash_unlogged", "crash_before_tap", "wrong_target"]
         return ["none", "duplicate_frames", "not_dispatched", "restart"] + extra if "customize" in kinds else ["none"]
     faults = ["none", "p_misread", "duplicate_frames", "reentered_used"]
     if kinds & {"upgrade", "delete"}:
         faults += ["card_absent", "dialog_other", "delayed_payment", "missing_toast", "not_dispatched", "restart", "payment_lost",
-                   "sold_out", "price_changed"]
+                   "sold_out", "price_changed", "wrong_target"]
     if kinds & {"upgrade", "delete", "refresh"}:
         faults += ["crash_unlogged", "crash_before_tap"]
     if "refresh" in kinds:

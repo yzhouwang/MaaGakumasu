@@ -201,6 +201,14 @@ def settle(decider, visit, reading):
     p = reading.get("p")
     op = next(o for o in visit.plan["ops"] if o["id"] == pay["op"])
     resolved = False
+    if pay["kind"] in ("service", "customize"):
+        # 付款之后的提示条点名别的卡或别的服务：画面与计划不符，停止（计划 §5.3 第 2、4 条；存档中同一服务确认之后的 32 个提示条
+        # 都点名所确认的卡）。「交換」「獲得」的提示条不是这里的付款，不作证据也不算矛盾。
+        verb, name = visit_screens.toast_fields(reading.get("toast") or "")
+        want = base_line["verb"] if pay["kind"] == "service" else "カスタマイズ"
+        if verb in ("強化", "削除", "カスタマイズ") and (verb != want or base(name) != base(base_line["card"])):
+            return stop(f"payment {op['id']}: the game says 「{reading.get('toast')}」 after the {want} of {base_line['card']} was confirmed: "
+                        f"the screen contradicts the plan, stopped for a person")
     if pay["kind"] == "service":
         toast = reading.get("toast") or ""
         verb, name = visit_screens.toast_fields(toast)

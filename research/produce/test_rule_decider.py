@@ -456,6 +456,27 @@ class ConsultPlanTest(unittest.TestCase):
         self.assertEqual(answers[-1]["choice"], "stop")
         self.assertTrue(all(a["choice"] == "wait" for a in answers[:-1]))
 
+    def test_a_toast_naming_another_card_or_service_after_the_confirm_stops(self):
+        # 计划 §5.3：付款之后画面与计划不符（提示条点名别的卡或别的服务）就停止，不当作这次付款的证据
+        for toast in ("国民的アイドルを強化しました", "魅惑の視線を削除しました"):
+            d = self.driver([op("op1", "upgrade", "魅惑の視線")])
+            d.step("consult", main_screen(636))
+            d.step("consult", list_screen("upgrade", "魅惑の視線"))
+            d.step("consult", dialog("upgrade", "魅惑の視線", 636, 536))
+            a = d.step("consult", {"screen": "toast", "label": "相談", "p": 536, "toast": toast})
+            self.assertEqual(a["choice"], "stop", toast)
+            self.assertIn("contradicts the plan", a["reason"])
+            self.assertNotEqual(d.decider.visit.ops["op1"]["status"], "done")
+
+    def test_an_exchange_toast_is_neither_evidence_nor_contradiction(self):
+        d = self.driver([op("op1", "upgrade", "魅惑の視線")])
+        d.step("consult", main_screen(636))
+        d.step("consult", list_screen("upgrade", "魅惑の視線"))
+        d.step("consult", dialog("upgrade", "魅惑の視線", 636, 536))
+        a = d.step("consult", {"screen": "toast", "label": "相談", "p": 536, "toast": "ホットコーヒーを獲得しました"})
+        self.assertEqual(a["choice"], "wait")
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "todo")
+
     def test_a_dialog_naming_another_card_is_cancelled_and_the_op_skipped(self):
         d = self.driver([op("op1", "upgrade", "魅惑の視線")])
         d.step("consult", main_screen(636))
