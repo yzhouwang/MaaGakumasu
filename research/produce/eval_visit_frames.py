@@ -126,6 +126,8 @@ def main():
     parser.add_argument("--capture-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=ROOT / "debug" / "research" / "produce" / "visit_frames")
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--kinds", default=None, help="只评这些种类（逗号分隔），例如 drink_keep")
+    parser.add_argument("--hiro", action="store_true", help="饮料保留并入 Hiro 的读取（环境变量 HIRO_READERS，NO_LLM.md §18）")
     args = parser.parse_args()
 
     from produce.analysis import OfflineVision, normalized_image
@@ -137,6 +139,14 @@ def main():
     vision = OfflineVision(ROOT / "assets" / "resource" / "base", args.output / "vision_log")
     ocr = lambda array, roi: texts(vision, array, roi)
     rows = [json.loads(line) for line in args.manifest.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if args.kinds:
+        rows = [row for row in rows if row["kind"] in args.kinds.split(",")]
+    if args.hiro:
+        from hiro_drinks import HiroDrinks
+
+        visit_screens.HIRO_DRINKS = HiroDrinks.from_env()
+        if visit_screens.HIRO_DRINKS is None:
+            raise SystemExit("--hiro needs HIRO_READERS")
     if args.limit:
         rows = rows[: args.limit]
     classes = defaultdict(Counter)
@@ -149,7 +159,7 @@ def main():
         if truth is None:
             continue
         try:
-            reading = visit_screens.read_visit(kind, normalized_image(read_image(args.capture_root / row["frame"])), ocr)
+            reading = visit_screens.read_visit(kind, normalized_image(read_image(args.capture_root / row["frame"])), ocr, args.capture_root / row["frame"])
         except Exception as exc:
             reading = {"screen": "error", "error": repr(exc)}
         got = reading.get("screen")

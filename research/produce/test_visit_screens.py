@@ -115,3 +115,50 @@ class DeckEditReaderTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HiroDrinksMergeTest(unittest.TestCase):
+    """饮料保留并入 Hiro 的读取（GHL 的 docs/maagakumasu/NO_LLM.md §18）：行、区段、名字与列表的下文取 Hiro，勾选框与勾选取本读取。"""
+
+    def ours(self):
+        row = lambda section, y, ticked, text: {"section": section, "ticked": ticked, "text": text, "box": [605, y - 20, 50, 40]}
+        return {"screen": "keep", "rows": [row("received", 420, False, "体力回復6"), row("held", 791, True, "パラメータ上昇量増加30%"),
+                                           row("held", 946, True, "以降、ターン終了時、好印象+")], "left": None, "cut": True, "keep": [351, 1143, 58, 33]}
+
+    def hiro(self):
+        row = lambda section, y, name, drink: {"section": section, "y": y, "name": name, "drink_id": drink}
+        return {"rows": [row("received", 420, "リカバリドリンク", "pdrink_00-2-003"), row("held", 789, "ブーストエキス", "pdrink_00-2-008"),
+                         row("held", 945, "厳選初星ティー", "pdrink_02-3-006"), row("held", 1055, "初星スペシャル青汁", "pdrink_00-3-005")],
+                "select_left": 0, "complete": False}
+
+    def test_rows_and_names_from_hiro_ticks_and_boxes_from_ours(self):
+        merged = vs.merge_hiro_drinks(self.ours(), self.hiro())
+        self.assertEqual([row["name"] for row in merged["rows"]], ["リカバリドリンク", "ブーストエキス", "厳選初星ティー", "初星スペシャル青汁"])
+        self.assertEqual([row["ticked"] for row in merged["rows"]], [False, True, True, None])
+        self.assertEqual(merged["rows"][1]["box"], [605, 771, 50, 40])
+        # 贴底的行：Hiro 读到，本读取没有可见的勾选框
+        self.assertEqual((merged["rows"][3]["box"], merged["rows"][3]["text"]), (None, ""))
+        self.assertEqual((merged["cut"], merged["left"], merged["reader"]), (True, 0, "hiro+ours"))
+
+    def test_a_row_only_ours_read_is_kept_unnamed(self):
+        hiro = self.hiro()
+        hiro["rows"] = hiro["rows"][1:]
+        merged = vs.merge_hiro_drinks(self.ours(), hiro)
+        self.assertEqual((merged["rows"][0]["name"], merged["rows"][0]["text"]), (None, "体力回復6"))
+        self.assertEqual(len(merged["rows"]), 4)
+
+    def test_without_hiro_the_reading_is_unchanged(self):
+        self.assertEqual(vs.merge_hiro_drinks(self.ours(), None), self.ours())
+        self.assertEqual(vs.merge_hiro_drinks(self.ours(), {"rows": None}), self.ours())
+        left = {"screen": "left", "title": ""}
+        self.assertEqual(vs.merge_hiro_drinks(left, self.hiro()), left)
+
+
+class HiroUnreadEdgeRowTest(unittest.TestCase):
+    def test_an_edge_row_neither_reader_reads_is_not_a_row(self):
+        ours = HiroDrinksMergeTest().ours()
+        hiro = HiroDrinksMergeTest().hiro()
+        hiro["rows"][-1]["name"] = None
+        merged = vs.merge_hiro_drinks(ours, hiro)
+        self.assertEqual(len(merged["rows"]), 3)
+        self.assertTrue(merged["cut"])

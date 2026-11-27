@@ -387,6 +387,10 @@ def week_reading(vision, mailbox, request):
     return dict(fields, resources=request.get("state") or {}, items=reader.held_items(array), drinks=reader.held_drinks(array))
 
 
+# 饮料保留是否已按 HIRO_READERS 设好 Hiro 的读取（每个进程一次）
+HIRO_CHECKED = False
+
+
 def visit_reading(vision, mailbox, request):
     """
     饮料保留与卡牌编辑（visit_screens.py 的读取，规则决策者用同一份）：饮料保留为 {screen, rows: [{section, ticked, text}], left, cut}，
@@ -396,10 +400,17 @@ def visit_reading(vision, mailbox, request):
     from produce.analysis import normalized_image
     import visit_screens
 
+    global HIRO_CHECKED
+    if request["kind"] == "drink_keep" and not HIRO_CHECKED:
+        # 设了 HIRO_READERS 时并入 Hiro 的饮料保留读取（与规则决策者同一份，NO_LLM.md §18）
+        from hiro_drinks import HiroDrinks
+
+        visit_screens.HIRO_DRINKS, HIRO_CHECKED = HiroDrinks.from_env(), True
     array = normalized_image(read_image(mailbox / request["frame"]))
-    reading = visit_screens.read_visit(request["kind"], array, lambda image, roi: texts(vision, image, roi))
+    reading = visit_screens.read_visit(request["kind"], array, lambda image, roi: texts(vision, image, roi), mailbox / request["frame"])
     if request["kind"] == "drink_keep":
-        rows = [{"section": row["section"], "ticked": row["ticked"], "text": row["text"]} for row in reading.get("rows") or []]
+        rows = [{"section": row["section"], "ticked": row["ticked"], "text": row["text"], **({"name": row["name"]} if row.get("name") else {})}
+                for row in reading.get("rows") or []]
         return {"screen": reading["screen"], "rows": rows, "left": reading.get("left"), "cut": reading.get("cut")}
     return {"screen": reading["screen"], "type": reading.get("type"), "selected": reading.get("selected")}
 

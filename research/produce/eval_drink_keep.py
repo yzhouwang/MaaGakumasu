@@ -30,7 +30,8 @@ import rule_decider
 
 
 def candidates(reading):
-    rows = reading.get("rows") or []
+    # Agent 的候选：每个可见的勾选框一个（Hiro 读到的贴底行可能没有，NO_LLM.md §18）
+    rows = [row for row in reading.get("rows") or [] if row.get("box")]
     ids = [{"id": f"toggle_{index}", "box": row.get("box")} for index, row in enumerate(rows)]
     if reading.get("keep"):
         ids.append({"id": "keep", "box": reading["keep"]})
@@ -75,7 +76,9 @@ def run_session(frames, readings, answers, workdir):
             for view in st["views"]:
                 row = answers.get(view["request"]) or {}
                 offset = rule_decider.locate(st["merged"], view["rows"])
-                for index, name in enumerate(row.get("names") or []):
+                given = row.get("names") or []
+                for index, own in enumerate(view["rows"]):
+                    name = own.get("name") or (given[index] if index < len(given) else None)
                     if offset is not None and names[offset + index] is None:
                         names[offset + index] = name
             result["kept"] = sorted(name for name, keep in zip(names, st["target"]) if keep)

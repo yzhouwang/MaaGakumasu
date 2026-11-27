@@ -555,6 +555,11 @@ class Decider:
             from utils.image_io import read_image
             from ghl_readings import texts
 
+            import visit_screens
+            from hiro_drinks import HiroDrinks
+
+            # 设了 HIRO_READERS 时饮料保留并入 Hiro 的读取（sidecar，NO_LLM.md §18）
+            visit_screens.HIRO_DRINKS = HiroDrinks.from_env()
             vision = OfflineVision(ROOT / "assets" / "resource" / "base", self.mailbox / "vision_log")
             self.rule = RuleDecider(
                 self.mailbox, lambda array, roi: texts(vision, array, roi), lambda path: normalized_image(read_image(path)), stop_after=self.args.stop_after

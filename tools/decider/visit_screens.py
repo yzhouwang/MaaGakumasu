@@ -536,6 +536,55 @@ def read_deck_edit(frame):
 READERS = {"consult": read_consult, "customize": read_customize, "drink_keep": read_drink_keep, "deck_edit": read_deck_edit}
 
 
-def read_visit(kind, array, ocr):
-    """按请求种类读取画面；返回字段字典（含 screen）。"""
-    return READERS[kind](Frame(array, ocr))
+# 饮料保留的第二个读取（hiro_drinks.HiroDrinks，GHL 的 docs/maagakumasu/NO_LLM.md §18）：用它的进程设定；None 为只用本读取
+HIRO_DRINKS = None
+# Hiro 的行高（图标中心）与本读取的勾选框中心之差的上限
+HIRO_ROW_REACH = 30
+
+
+def merge_hiro_drinks(reading, hiro):
+    """
+    饮料保留：行、区段、饮料名与「列表还有下文」取 Hiro 的读取（在存档的标注帧上 243 行全对，含贴底的行），勾选框与勾选状态
+    取本读取（Hiro 不读）。两者按高度对齐：Hiro 的行与本读取的勾选框中心相差不过 HIRO_ROW_REACH；贴底的行可能没有可见的勾选框
+    （box、ticked 为 None）。Hiro 没有读到、本读取有勾选框的行仍保留（name 为 None）；两者都没有读出的贴底行不作为一行。
+    Hiro 的读取缺失或出错时原样返回。
+    """
+    if reading.get("screen") != "keep" or not hiro or hiro.get("rows") is None:
+        return reading
+    ours = list(reading.get("rows") or [])
+    center = lambda row: row["box"][1] + row["box"][3] / 2
+    used, rows = set(), []
+    for item in hiro["rows"]:
+        near = [k for k in range(len(ours)) if k not in used and abs(center(ours[k]) - item["y"]) <= HIRO_ROW_REACH]
+        match = min(near, key=lambda k: abs(center(ours[k]) - item["y"])) if near else None
+        own = ours[match] if match is not None else None
+        if match is not None:
+            used.add(match)
+        if own is None and not item.get("name"):
+            # 贴底的行，Hiro 认不出、本读取也没有：不作为一行（列表仍算有下文，执行器滚动之后读整行）
+            continue
+        rows.append({
+            "section": item["section"],
+            "ticked": own["ticked"] if own else None,
+            "text": own["text"] if own else "",
+            "box": own["box"] if own else None,
+            "name": item.get("name") or None,
+            "drink_id": item.get("drink_id"),
+            "y": item["y"],
+        })
+    for k, own in enumerate(ours):
+        if k not in used:
+            rows.append(dict(own, name=None, drink_id=None, y=int(center(own))))
+    rows.sort(key=lambda row: row["y"])
+    merged = dict(reading, rows=rows, cut=not hiro.get("complete"), reader="hiro+ours")
+    if merged.get("left") is None and hiro.get("select_left") is not None:
+        merged["left"] = hiro["select_left"]
+    return merged
+
+
+def read_visit(kind, array, ocr, frame=None):
+    """按请求种类读取画面；返回字段字典（含 screen）。frame 为截图的路径：饮料保留在设了 HIRO_DRINKS 时并入 Hiro 的读取。"""
+    reading = READERS[kind](Frame(array, ocr))
+    if kind == "drink_keep" and HIRO_DRINKS is not None and frame is not None and reading.get("screen") == "keep":
+        reading = merge_hiro_drinks(reading, HIRO_DRINKS.read(frame))
+    return reading

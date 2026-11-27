@@ -668,3 +668,43 @@ class ReviewFixesTest(unittest.TestCase):
         a = d.step("deck_edit", {"screen": "dialog", "label": "削除", "type": "delete", "confirm": CONFIRM, "cancel": CANCEL, "paid": True})
         self.assertEqual((a["choice"], a["expect"]), ("tap", "キャンセル"))
 
+
+
+class HiroDrinkKeepTest(unittest.TestCase):
+    """饮料保留的行带 Hiro 的饮料名（NO_LLM.md §18）：名字优先于 GHL 按文字认的；勾选框按高度对应候选；勾选框不可见的贴底行先滚动。"""
+
+    values = {"リカバリドリンク": 0.01, "ブーストエキス": 0.05, "厳選初星ティー": 0.03, "初星スペシャル青汁": 0.04}
+
+    def rows(self, ticks=(False, True, True, None)):
+        named = [("received", 420, "リカバリドリンク", "体力回復6"), ("held", 791, "ブーストエキス", "パラメータ上昇量増加30%"),
+                 ("held", 946, "厳選初星ティー", "以降、ターン終了時、好印象+"), ("held", 1055, "初星スペシャル青汁", "")]
+        return [{"section": section, "ticked": tick, "text": text, "name": name, "y": y, "box": [605, y - 20, 50, 40] if tick is not None else None}
+                for (section, y, name, text), tick in zip(named, ticks)]
+
+    def candidates(self, rows):
+        boxed = [row for row in rows if row["box"]]
+        return [{"id": f"toggle_{k}", "box": row["box"]} for k, row in enumerate(boxed)] + [{"id": n} for n in ("keep", "scroll_down", "scroll_up", "wait", "done", "stop")]
+
+    def test_names_from_the_rows_and_the_edge_row_is_reached_by_scrolling(self):
+        d = Driver(self)
+        # GHL 按文字认不出贴底的行（跳过，但给出价值表）：行自带的名字够用
+        row = {"id": "r001", "task": "ghl/drink-keep", "skip": "not identified: row 3", "values": self.values, "capacity": 3}
+        (d.mailbox / "ghl" / "answers.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+        rows = self.rows()
+        reading = {"screen": "keep", "rows": rows, "keep": [351, 1143, 58, 33], "left": 0, "cut": False}
+        # 保留 ブーストエキス、初星スペシャル青汁、厳選初星ティー（手持ち的三瓶，已是游戏的默认）：贴底的行勾选未读到，先向下滚动
+        a = d.step("drink_keep", reading, self.candidates(rows))
+        self.assertEqual(d.decider.visit.drinks["target"], [False, True, True, True])
+        self.assertEqual(a["choice"], "scroll_down")
+
+    def test_a_toggle_goes_to_the_check_box_at_its_rows_height(self):
+        d = Driver(self)
+        values = dict(self.values, リカバリドリンク=0.06)
+        row = {"id": "r001", "task": "ghl/drink-keep", "names": ["x"] * 4, "values": values, "capacity": 3}
+        (d.mailbox / "ghl" / "answers.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+        rows = self.rows(ticks=(False, True, True, True))
+        reading = {"screen": "keep", "rows": rows, "keep": [351, 1143, 58, 33], "left": 0, "cut": False}
+        candidates = list(reversed(self.candidates(rows)))  # 候选的顺序与行的顺序无关：按高度对应
+        a = d.step("drink_keep", reading, candidates)
+        # 收到的 リカバリドリンク 价值最高：先勾选它（候选 toggle_0 在它的高度）
+        self.assertEqual((a["choice"], a["ticked"]), ("toggle_0", False))

@@ -24,6 +24,7 @@ Agent 每次行动之后写回执（receipts/<请求 id>.json）：决策者据�
 """
 
 import json
+import unicodedata
 import time
 from pathlib import Path
 
@@ -113,9 +114,14 @@ def label_check(text):
 
 
 def same_row(a, b):
-    """两次读取中的同一行：区段相同，文字相同或一方是另一方的开头（贴底的行只读到前几行文字）。"""
+    """
+    两次读取中的同一行：区段相同；两行都有饮料名（Hiro 的读取，NO_LLM.md §18）时名字相同，否则文字相同或一方是另一方的开头
+    （贴底的行只读到前几行文字）。
+    """
     if a.get("section") and b.get("section") and a["section"] != b["section"]:
         return False
+    if a.get("name") and b.get("name"):
+        return a["name"] == b["name"]
     x, y = a["text"], b["text"]
     return bool(x) and bool(y) and (x == y or x.startswith(y) or y.startswith(x))
 
@@ -131,6 +137,21 @@ def align(top, bottom):
 def ambiguous(top, bottom, overlap):
     """重叠部分对齐得不唯一：另有别的重叠行数也能对上（重复的文字），无法确定两次读到的是哪几行。"""
     return any(k != overlap and all(same_row(a, b) for a, b in zip(top[-k:], bottom[:k])) for k in range(1, min(len(top), len(bottom)) + 1))
+
+
+def toggle_for(request, row, ordinal):
+    """
+    这一行的勾选框对应的候选：候选带框时取与这一行的勾选框同一高度（相差不过 15 像素）的唯一一个（Agent 与读取各自找勾选框，
+    Hiro 的行还可能没有可见的勾选框，所以不按序号）；候选不带框时按带框的行的序号。找不到或不唯一为 None。
+    """
+    toggles = [item for item in request["candidates"] if str(item["id"]).startswith("toggle_")]
+    boxed = [item for item in toggles if item.get("box")]
+    if boxed:
+        y = row["box"][1] + row["box"][3] / 2
+        near = [item for item in boxed if abs(item["box"][1] + item["box"][3] / 2 - y) <= 15]
+        return near[0]["id"] if len(near) == 1 else None
+    candidate = f"toggle_{ordinal}"
+    return candidate if any(item["id"] == candidate for item in toggles) else None
 
 
 def locate(merged, rows):
@@ -253,7 +274,7 @@ class RuleDecider:
                 visit.pay["dispatched"] = bool(receipt and receipt.get("dispatched")) if receipt and receipt.get("dispatched") is not False else (False if receipt else True)
         before = json.dumps({k: v for k, v in visit.dump().items() if k not in ("steps", "idle", "log", "last")}, sort_keys=True, ensure_ascii=False)
         try:
-            reading = visit_screens.read_visit(kind, self.read_image(self.mailbox / request["frame"]), self.ocr)
+            reading = visit_screens.read_visit(kind, self.read_image(self.mailbox / request["frame"]), self.ocr, self.mailbox / request["frame"])
         except Exception as exc:
             reading = {"screen": "unknown", "error": f"{type(exc).__name__}: {exc}"}
         sig = signature(reading)
@@ -420,7 +441,10 @@ class RuleDecider:
             # 列表可能有下文：读到贴底的行，或手持的行少于三瓶（游戏持有三瓶；只有两瓶时一次收到两瓶是唯一的例外，滚动一次也
             # 就知道）：向下滚动读完（滚动不改变游戏里的任何东西）
             held = sum(1 for row in rows if row["section"] == "held")
-            if (reading.get("cut") or held < 3) and not st["views"]:
+            # 每一行都有饮料名（Hiro 的读取）且读到三瓶手持的：整个列表的饮料已知（收到的在手持的之上），不必先滚动；贴底行的
+            # 勾选不可见时，之后切换或保留之前再滚动过去（NO_LLM.md §18）
+            known = held >= 3 and bool(rows) and all(row.get("name") for row in rows)
+            if ((reading.get("cut") and not known) or held < 3) and not st["views"]:
                 st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows]})
                 return {"choice": "scroll_down", "reason": "the checklist goes on below: read the rest", "checks": title}
             if st["views"]:
@@ -428,10 +452,10 @@ class RuleDecider:
                 overlap = align(top, rows)
                 if overlap and ambiguous(top, rows, overlap):
                     return stop("drink keep: the rows before and after the scroll cannot be told apart (repeated texts)")
-                st["merged"] = [{"section": row["section"], "text": row["text"]} for row in top] + [{"section": row["section"], "text": row["text"]} for row in rows[overlap:]]
+                st["merged"] = [{"section": row["section"], "text": row["text"], "name": row.get("name")} for row in top + rows[overlap:]]
                 st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows]})
             else:
-                st["merged"] = [{"section": row["section"], "text": row["text"]} for row in rows]
+                st["merged"] = [{"section": row["section"], "text": row["text"], "name": row.get("name")} for row in rows]
                 st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows]})
             st["ticks"] = [None] * len(st["merged"])
         merged = st["merged"]
@@ -439,7 +463,9 @@ class RuleDecider:
         if offset is None:
             return stop("drink keep: the rows on screen do not match the list read before")
         for index, row in enumerate(rows):
-            st["ticks"][offset + index] = row["ticked"]
+            if row.get("ticked") is not None:
+                # 贴底的行可能没有可见的勾选框（Hiro 读到的行）：不覆盖别的画面上读到的勾选
+                st["ticks"][offset + index] = row["ticked"]
         # 2. 目标：GHL 的答复（各行饮料名与各饮料的价值），保留价值最高的 capacity 瓶
         if st["target"] is None:
             target, why = (None, f"--stop-after {self.stop_after}: L0 only") if self.l0_only("drink_keep") else self.drink_target(visit, st)
@@ -461,20 +487,24 @@ class RuleDecider:
                 visit.exit = "requested"
                 return {"choice": "keep", "reason": f"L0 rule ({st['why']}): keep the drinks the game ticks", "expect": "残す", "checks": title, "_exit": True}
             return stop(f"drink keep: {st['why']}, and the game's initial ticks are not complete")
-        # 3. 逐个切换画面上的勾选框（读回后再切下一个）；画面外的行需要时滚动过去
-        for index, row in enumerate(rows):
+        # 3. 逐个切换画面上的勾选框（读回后再切下一个）；画面外的行、勾选框不可见的行需要时滚动过去
+        boxed = [index for index, row in enumerate(rows) if row.get("box") is not None and row.get("ticked") is not None]
+        for index in boxed:
+            row = rows[index]
             if row["ticked"] != target[offset + index]:
-                candidate = f"toggle_{index}"
-                if candidate not in ids:
-                    return stop(f"drink keep: check box {index + 1} is not offered")
-                # Agent 与读取各自找勾选框：候选按序号对应，须与这一行的勾选框同一高度，否则不切换（NO_LLM.md §15）
-                box = next((item.get("box") for item in request["candidates"] if item["id"] == candidate), None)
-                if box and row.get("box") and abs((box[1] + box[3] / 2) - (row["box"][1] + row["box"][3] / 2)) > 15:
-                    return stop(f"drink keep: check box {index + 1} is not at the height of row {index + 1}")
-                return {"choice": candidate, "reason": f"{'tick' if target[offset + index] else 'untick'} {row['text'][:24]}", "checks": title, "ticked": row["ticked"]}
-        hidden = [m for m in range(len(merged)) if not offset <= m < offset + len(rows) and st["ticks"][m] != target[m]]
+                candidate = toggle_for(request, row, boxed.index(index))
+                if candidate is None or candidate not in ids:
+                    # Agent 与读取各自找勾选框：同一高度没有唯一的候选就不切换（NO_LLM.md §15、§18）
+                    return stop(f"drink keep: no check box offered at the height of row {index + 1}")
+                label = row.get("name") or row["text"][:24]
+                return {"choice": candidate, "reason": f"{'tick' if target[offset + index] else 'untick'} {label}", "checks": title, "ticked": row["ticked"]}
+        reachable = {offset + index for index in boxed}
+        hidden = [m for m in range(len(merged)) if m not in reachable and st["ticks"][m] != target[m]]
         if hidden:
-            return {"choice": "scroll_down" if hidden[0] >= offset + len(rows) else "scroll_up", "reason": "a row to change is off screen", "checks": title}
+            m = hidden[0]
+            # 画面上方之外向上滚；画面下方之外，或在画面下部而勾选框不可见（贴底的行）向下滚
+            down = m >= offset + len(rows) or (offset <= m < offset + len(rows) and (rows[m - offset].get("y") or 1280) > 640)
+            return {"choice": "scroll_down" if down else "scroll_up", "reason": "a row to change is off screen or its check box is not visible", "checks": title}
         if reading.get("left") != 0:
             return wait(f"the boxes match GHL's answer, but 「あと N個選択」 reads {reading.get('left')}")
         if "keep" not in ids:
@@ -494,13 +524,19 @@ class RuleDecider:
             row = answers.get(view["request"])
             if row is None:
                 return None, "wait"
-            if row.get("skip") and not row.get("names"):
-                return None, f"GHL skipped: {row['skip']}"
+            # 行自带的饮料名（Hiro 的读取，NO_LLM.md §18）优先；没有时用 GHL 按文字认出的名字
+            own = [item.get("name") for item in view["rows"]]
             view_names = row.get("names") or []
-            if len(view_names) != len(view["rows"]):
-                return None, f"GHL's answer names {len(view_names)} rows, the screen showed {len(view['rows'])}"
+            if not all(own):
+                if row.get("skip") and not view_names:
+                    return None, f"GHL skipped: {row['skip']}"
+                if len(view_names) != len(view["rows"]):
+                    return None, f"GHL's answer names {len(view_names)} rows, the screen showed {len(view['rows'])}"
             offset = locate(merged, view["rows"])
-            for index, name in enumerate(view_names):
+            if offset is None:
+                return None, "a view's rows do not line up with the list read before"
+            for index in range(len(view["rows"])):
+                name = own[index] or (view_names[index] if index < len(view_names) else None)
                 if names[offset + index] is None:
                     names[offset + index] = name
             values.update(row.get("values") or {})
@@ -508,6 +544,10 @@ class RuleDecider:
             policy = row.get("policy", policy)
         if any(name is None for name in names):
             return None, f"a row is not identified ({names})"
+        # GHL 的价值表按它的名字写（NFKC、去空白之后与 Hiro 的主数据名字相同）
+        key = lambda name: unicodedata.normalize("NFKC", str(name)).replace(" ", "").replace("\u3000", "")
+        values = {key(name): value for name, value in values.items()}
+        names = [key(name) for name in names]
         if any(name not in values for name in names):
             return None, "GHL's answer has no value for a row's drink"
         # 同价时先保留此刻已勾选的（同一种饮料的几瓶是同一样东西：保留已勾选的那瓶不用多点），再按行序
@@ -515,7 +555,8 @@ class RuleDecider:
         for view in st["views"]:
             offset = locate(merged, view["rows"])
             for index, row in enumerate(view["rows"]):
-                ticked.setdefault(offset + index, bool(row.get("ticked")))
+                if row.get("ticked") is not None:
+                    ticked.setdefault(offset + index, bool(row.get("ticked")))
         order = sorted(range(len(merged)), key=lambda index: (-values[names[index]], 0 if ticked.get(index) else 1, index))
         keep = set(order[:capacity])
         return [index in keep for index in range(len(merged))], f"GHL {policy}: keep {', '.join(names[index] for index in sorted(keep))}"
