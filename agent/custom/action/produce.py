@@ -30,7 +30,7 @@ __all__ = [
     "ProduceChooseEventBase", "ProduceChooseEventAuto", "ProduceChooseNIAEventAuto", "ProduceCardsAuto",
     "ProduceChooseWorkAuto", "ProduceChooseOptionsAuto", "ProduceChooseMirrorAuto", "ProduceKeepDrinkAuto", "ProduceRewardConfirm",
     "ProduceRewardExternalReady", "ProduceChooseRewardExternal", "ProduceCustomizeExternalReady", "ProduceCustomizeExternal",
-    "ProduceConsultExternal", "ProduceDeckEditExternalReady", "ProduceDeckEditExternal", "ProduceLegendPick",
+    "ProduceConsultExternal", "ProduceConsultStrictReady", "ProduceDeckEditExternalReady", "ProduceDeckEditExternal", "ProduceLegendPick",
     "ProduceSkipShowAuto",
 ]
 
@@ -96,6 +96,25 @@ def deck_edit_type(context, image):
         if detail and detail.hit:
             return kind
     return None
+
+
+@AgentServer.custom_recognition("ProduceConsultStrictReady")
+class ProduceConsultStrictReady(CustomRecognition):
+    """
+    严格模式（规则决策者，--no-llm）下主循环遇到相谈画面时命中，交给 ProduceConsultExternal，而不是原有的商店节点
+    （ProduceShoppingFlag 之后的 ProduceShoppingBuySale、ProduceShoppingBuy、ProduceShoppingDecide 会按模板购买）。
+    相谈通常经事件进入；中途停止后重新启动、处理提前结束等情况下主循环会直接看到相谈画面（GHL 的 docs/maagakumasu/NO_LLM.md §15）。
+    非严格模式不命中，原有流程不变。
+    """
+
+    def analyze(self, context, argv):
+        decider = ExternalDecider.load()
+        if not decider or not decider.strict or not decider.handles("consult"):
+            return CustomRecognition.AnalyzeResult(box=None, detail={"detail": "非严格模式"})
+        flag = context.run_recognition("ProduceShoppingFlag", argv.image)
+        if not (flag and flag.hit):
+            return CustomRecognition.AnalyzeResult(box=None, detail={"detail": "非相谈画面"})
+        return CustomRecognition.AnalyzeResult(box=[0, 0, 1, 1], detail={"detail": "相谈（严格模式）"})
 
 
 @AgentServer.custom_recognition("ProduceDeckEditExternalReady")

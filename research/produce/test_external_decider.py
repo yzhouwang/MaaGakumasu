@@ -396,6 +396,36 @@ class CustomizeLoopTest(unittest.TestCase):
         self.assertEqual((clicks, len(requests)), ([(360, 985)] * 4, 2))
 
 
+class ConsultStrictRouteTest(unittest.TestCase):
+    """
+    严格模式下主循环看到相谈画面时走规则决策者的处理，不走原有的商店节点（ProduceShoppingBuy 等会按模板购买）：
+    节点在 ProduceEntry 的 next 中排在 ProduceShoppingFlag 之前；识别只在严格模式、相谈画面时命中。
+    """
+
+    def test_the_strict_node_comes_before_the_old_shop_flag(self):
+        pipeline = json.loads((ROOT / "assets" / "resource" / "base" / "pipeline" / "Produce.json").read_text(encoding="utf-8"))
+        following = pipeline["ProduceEntry"]["next"]
+        self.assertLess(following.index("[JumpBack]ProduceConsultExternalStrict"), following.index("[JumpBack]ProduceShoppingFlag"))
+        node = pipeline["ProduceConsultExternalStrict"]
+        self.assertEqual(node["recognition"]["param"]["custom_recognition"], "ProduceConsultStrictReady")
+        self.assertEqual(node["action"]["param"]["custom_action"], "ProduceConsultExternal")
+
+    def test_hits_only_in_strict_mode_on_the_consult_screen(self):
+        ready = produce_actions.ProduceConsultStrictReady()
+        argv = SimpleNamespace(image=IMAGE)
+        original = produce_actions.ExternalDecider
+        try:
+            for strict, shop, hit in ((True, True, True), (True, False, False), (False, True, False)):
+                decider = SimpleNamespace(strict=strict, handles=lambda kind: True)
+                produce_actions.ExternalDecider = SimpleNamespace(load=lambda decider=decider: decider)
+                context = SimpleNamespace(run_recognition=lambda name, image, shop=shop: SimpleNamespace(hit=shop))
+                self.assertEqual(ready.analyze(context, argv).box is not None, hit, (strict, shop))
+            produce_actions.ExternalDecider = SimpleNamespace(load=lambda: None)
+            self.assertIsNone(ready.analyze(SimpleNamespace(run_recognition=lambda *a, **k: SimpleNamespace(hit=True)), argv).box)
+        finally:
+            produce_actions.ExternalDecider = original
+
+
 def reward_frame(brightness, offers=3):
     """合成奖励画面：详情面板亮度与可定位的候选数（候选定位由测试替换）。"""
     image = np.full((1280, 720, 3), brightness, dtype=np.uint8)

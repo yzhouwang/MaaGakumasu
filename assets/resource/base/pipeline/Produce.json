@@ -873,6 +873,7 @@
             "[JumpBack]ProduceDeckEditExternal",
             "[JumpBack]ProduceChooseStrengthenFlag",
             "[JumpBack]ProduceChooseDeleteFlag",
+            "[JumpBack]ProduceConsultExternalStrict",
             "[JumpBack]ProduceShoppingFlag",
             "[JumpBack]ProduceKeepDrinkFlag",
             "[JumpBack]ProduceRecognitionWorkOptions",
@@ -1065,6 +1066,23 @@
             "param": {
                 "custom_action": "ProduceConsultExternal"
             }
+        }
+    },
+    "ProduceConsultExternalStrict": {
+        "recognition": {
+            "type": "Custom",
+            "param": {
+                "custom_recognition": "ProduceConsultStrictReady"
+            }
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "ProduceConsultExternal"
+            }
+        },
+        "focus": {
+            "Node.Recognition.Succeeded": "[color:LimeGreen]事件: 相谈（规则决策者）[/color]"
         }
     },
     "ProduceChooseFirst": {
