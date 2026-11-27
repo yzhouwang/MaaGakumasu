@@ -25,7 +25,7 @@ import visit_screens
 import rule_decider
 import rule_plans
 from rule_decider import RuleDecider, NO_PROGRESS, AWAY_FRAMES
-from opus_decider import Decider
+from opus_decider import Decider, parse_args
 from test_external_decider import ghl, temporary_mailbox, decider_args
 
 TAP = [{"id": "tap"}, {"id": "scroll_down"}, {"id": "scroll_up"}, {"id": "wait"}, {"id": "done"}, {"id": "stop"}]
@@ -290,6 +290,13 @@ class NoLlmDeciderTest(unittest.TestCase):
         path.write_text(json.dumps({**request, "id": request_id}, ensure_ascii=False), encoding="utf-8")
         decider.handle(path)
         return json.loads((self.mailbox / "responses" / f"{request_id}.json").read_text(encoding="utf-8"))
+
+    def test_no_llm_waits_longer_for_ghl_within_the_agents_strict_limit(self):
+        # --no-llm 下等不到 GHL 就停止：默认等 60 秒（回放中排队的答复 21 到 70 秒），决策者的期限按 Agent 严格模式的 90 秒
+        args = parse_args(["--mailbox", str(self.mailbox), "--no-llm"])
+        self.assertEqual((args.ghl_wait, args.agent_timeout), (60.0, 90.0))
+        args = parse_args(["--mailbox", str(self.mailbox), "--ghl"])
+        self.assertEqual((args.ghl_wait, args.agent_timeout), (20.0, None))
 
     def test_no_llm_implies_ghl_and_never_asks_a_model(self):
         decider = self.decider()

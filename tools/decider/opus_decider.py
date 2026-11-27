@@ -51,6 +51,9 @@ CONFIG_PATH = ROOT / "config" / "decider.json"
 
 # 答复至少在 Agent 放弃前这么多秒写入；剩余时间不足 MIN_MODEL_S 秒时不再问模型，直接回答 fallback。
 AGENT_MARGIN_S = 5
+# --no-llm：等 GHL 的默认秒数，与 Agent 严格模式等一个答复的上限（与 agent/produce/decider.py 的 STRICT_TIMEOUT 相同）
+NO_LLM_GHL_WAIT = 60.0
+STRICT_AGENT_TIMEOUT = 90.0
 MIN_MODEL_S = 10
 # 提示中的决策摘要（Decider.handoff_text）最多列出的行数与每行的字数，以及内存中保留的决策记录条数。
 HANDOFF_LINES = 30
@@ -722,7 +725,7 @@ def parse_args(argv=None):
     parser.add_argument("--ghl", action="store_true", help="GHL 优先：范围内的请求采用 GHL 实况桥的选择（ghl/answers.jsonl）")
     parser.add_argument("--ghl-scope", default="exam,lesson,week,offer", help="GHL 决定的范围：exam、lesson、week（含职业课）、offer，逗号分隔")
     parser.add_argument("--ghl-policy", choices=("decider", "reference"), default="decider", help="decider：决策模型；reference：GHL 的参照策略（B4/B1v2）")
-    parser.add_argument("--ghl-wait", type=float, default=20, help="等 GHL 选择的秒数，超时则照常问 LLM")
+    parser.add_argument("--ghl-wait", type=float, default=None, help="等 GHL 选择的秒数，超时则照常问 LLM（默认 20；--no-llm 默认 60，超时即停止）")
     parser.add_argument("--ghl-wait-week", type=float, default=None, help="周与职业课画面等 GHL 的秒数（默认同 --ghl-wait）")
     parser.add_argument("--ghl-lesson-drinks", action="store_true", help="允许课程中采用 GHL 选的饮料")
     parser.add_argument("--ghl-only", action="store_true", help="不问 LLM：GHL 不答的请求回答 fallback（联调用）")
@@ -739,6 +742,13 @@ def parse_args(argv=None):
         args.ghl = True
     if args.stop_after and not args.no_llm:
         parser.error("--stop-after needs --no-llm")
+    if args.ghl_wait is None:
+        # --no-llm 下等不到 GHL 就停止（NO_LLM.md §16），多等一些：回放中 GHL 排队的答复在请求之后 21 到 70 秒到达；
+        # 仍在 Agent 严格模式的 90 秒之内
+        args.ghl_wait = NO_LLM_GHL_WAIT if args.no_llm else 20.0
+    if args.no_llm and args.agent_timeout is None:
+        # 严格模式下 Agent 只等 90 秒（ExternalDecider.STRICT_TIMEOUT）：决策者的期限按它算，不按 config/decider.json 的 timeout_s
+        args.agent_timeout = STRICT_AGENT_TIMEOUT
     unknown = set(args.ghl_scope.split(",")) - set(GHL_SCOPES)
     if unknown:
         parser.error(f"unknown --ghl-scope: {', '.join(sorted(unknown))}")
