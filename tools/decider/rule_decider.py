@@ -1,17 +1,22 @@
-"""规则决策者：不问任何模型，按脚本回答相谈、特别指导、饮料保留与卡牌编辑的逐步请求（GHL 的 docs/maagakumasu/NO_LLM.md §5）。
+"""规则决策者：不问任何模型，按脚本回答相谈、特别指导、饮料保留与卡牌编辑的逐步请求（GHL 的 docs/maagakumasu/NO_LLM.md v2 §5）。
 
-opus_decider.py --no-llm 用它回答这四种请求；它读请求的截图（visit_screens.py），按访问（请求的 session_key）记住进度，
-回答 Agent 现有协议中的候选 id（相谈、饮料保留与卡牌编辑为 tap 加坐标，可附目标文字 expect 供 Agent 的点击守卫核对；
-特别指导为其处理器给出的候选），答复的 source 为 "rule"。每个答复带 rule 字段：本次访问的状态，决策者重启后从该会话
-最后一个答复恢复。
+opus_decider.py --no-llm 用它回答这四种请求：读请求的截图（visit_screens.py），按访问记住进度，回答 Agent 现有协议中的候选 id
+（相谈与卡牌编辑为 tap 加坐标，饮料保留为固定候选，特别指导为其处理器给出的候选），点击附目标文字 expect 与画面核对 checks，
+供 Agent 的点击守卫在新截图上核对。答复的 source 为 rule、strict 为 true（由 opus_decider 加上）。
 
-第一阶段（L0）只安全离开：
-- consult：主画面点「終了」；列表、确认框点「キャンセル」；离开后答 done；
-- customize：结束（終了），确认框「終了する」；提示条点掉；其余弹窗点「キャンセル」；
-- drink_keep：按游戏默认的勾选（手持的三瓶）点「残す」，收到的饮料不保留；
-- deck_edit：答 done，由原有的固定流程处理。
+访问：同一种请求连续出现（中间没有别的种类）为同一次访问，Agent 重新进入（交还后或重启后新的 session_key）也接着算；
+步数、用时与「无进展」的上限跨重新进入累计。每个答复带 rule：访问的状态；决策者重启后从 decisions.jsonl 的最后一行恢复。
+Agent 每次行动之后写回执（receipts/<请求 id>.json）：决策者据此知道上一个点击是否真的发出。
 
-未知画面连续 UNKNOWN_LIMIT 次（期间等待）即答 stop：Agent 停止任务、等人处理，不由任何模型接手。
+各种请求：
+- consult（L0）：主画面点「終了」，列表与确认框点「キャンセル」；离开要有正面证据（行动选择画面，或「終了」发出后连续三帧不是相谈）。
+- customize（L0）：结束（終了）并确认（終了する，仅特别指导结束确认框）；其余弹窗「キャンセル」，提示条点掉。
+- drink_keep（L1）：读全勾选列表（列表贴底时滚动），取 GHL 的答复（ghl/answers.jsonl 中 task 为 ghl/drink-keep：各行饮料名与
+  各饮料的价值），保留价值最高的 capacity 瓶（同价按行序），逐个切换勾选框并读回，全部一致且「あと0個選択」时点「残す」；
+  GHL 不答时只在游戏的初始勾选完整时点「残す」，否则停止。
+- deck_edit（L0）：付费的相谈列表点「キャンセル」后停止；事件或效果的选卡也停止（L4 之前没有规则）。
+
+停止（stop）：上限、无进展、未知画面过多、付费列表等；Agent 落下停止闩、让任务结束，等人处理。
 """
 
 import json
@@ -19,179 +24,395 @@ import time
 from pathlib import Path
 
 import visit_screens
+from visit_screens import LABEL_ROI, TOAST_ROI, END_DIALOG_ROI
 
-# 同一访问中未知画面连续这么多次即停止（每次之间 Agent 等待约 1.5 秒加识别时间）
-UNKNOWN_LIMIT = 5
-# 离开（点了「終了」）后，非相谈画面连续这么多次即视为已离开
-LEFT_AFTER = 3
-# 访问开始前（尚未见到该种画面）可等待的帧数：进入相谈的过场、开场的 P 道具提示
-START_WAITS = 15
+# 每次访问的步数与用时（秒）上限，跨重新进入累计（NO_LLM.md §5.5）
+BUDGETS = {"consult": (80, 480), "customize": (55, 360), "drink_keep": (30, 180), "deck_edit": (30, 180)}
+# 连续这么多帧没有进展（没有发出输入、访问状态没有变化）即停止
+NO_PROGRESS = 12
+# 访问开始前，剧情与获得物品的弹窗最多点这么多次（点画面中性处推进）
+NUDGES = 30
+NEUTRAL = (360, 300)
+# 「終了」发出后，连续这么多帧不是相谈画面即视为已离开
+AWAY_FRAMES = 3
+# 「終了」最多尝试的次数（画面没有离开时重试）
+EXIT_TRIES = 3
+# 提示条连续这么多帧仍在时，点它的上部
+TOAST_WAITS = 2
+TOAST_TAP = [330, 970, 60, 30]
+# 等 GHL 对饮料保留作答的秒数（从访问的第一个请求算起）
+GHL_WAIT = 20.0
 
 
-class VisitState:
-    """一次访问（session_key）的进度。"""
+class Visit:
+    """一次访问的进度（可序列化：写入每个答复的 rule 字段）。"""
 
-    def __init__(self, kind, session_key, data=None):
-        data = data or {}
-        self.kind = kind
-        self.session_key = session_key
-        self.seen = data.get("seen", False)
-        self.exiting = data.get("exiting", False)
-        self.unknown = data.get("unknown", 0)
-        self.waits = data.get("waits", 0)
-        self.outside = data.get("outside", 0)
-        self.steps = data.get("steps", 0)
-        self.log = data.get("log", [])
+    FIELDS = {
+        "kind": None, "key": None, "first_id": None, "started": None, "steps": 0, "idle": 0, "seen": False,
+        "exit": None, "exit_tries": 0, "away": 0, "nudges": 0, "toast": 0, "last": None, "log": [],
+        "drinks": None,
+    }
+
+    def __init__(self, data):
+        for name, default in self.FIELDS.items():
+            setattr(self, name, data.get(name, json.loads(json.dumps(default))))
 
     def dump(self):
-        return {
-            "kind": self.kind, "session_key": self.session_key, "seen": self.seen, "exiting": self.exiting, "unknown": self.unknown,
-            "waits": self.waits, "outside": self.outside, "steps": self.steps, "log": self.log[-20:],
-        }
+        out = {name: getattr(self, name) for name in self.FIELDS}
+        out["log"] = self.log[-30:]
+        return out
 
 
-def tap(box, reason, expect=None):
-    x, y = visit_screens.box_center(box)
-    answer = {"choice": "tap", "x": x, "y": y, "reason": reason}
+def tap(box, reason, expect=None, checks=None, point=None):
+    x, y = point or visit_screens.box_center(box)
+    answer = {"choice": "tap", "x": int(x), "y": int(y), "reason": reason}
     if expect:
         answer["expect"] = expect
+    if checks:
+        answer["checks"] = checks
     return answer
+
+
+def wait(reason):
+    return {"choice": "wait", "reason": reason}
+
+
+def stop(reason):
+    return {"choice": "stop", "reason": reason}
+
+
+def label_check(text):
+    return [{"roi": LABEL_ROI, "text": text}]
+
+
+def same_row(a, b):
+    """两次读取中的同一行：区段相同，文字相同或一方是另一方的开头（贴底的行只读到前几行文字）。"""
+    if a.get("section") and b.get("section") and a["section"] != b["section"]:
+        return False
+    x, y = a["text"], b["text"]
+    return bool(x) and bool(y) and (x == y or x.startswith(y) or y.startswith(x))
+
+
+def align(top, bottom):
+    """滚动前（top）与滚动后（bottom）读到的行的重叠行数：top 的末尾与 bottom 的开头相同的最多行数。"""
+    for k in range(min(len(top), len(bottom)), 0, -1):
+        if all(same_row(a, b) for a, b in zip(top[-k:], bottom[:k])):
+            return k
+    return 0
+
+
+def locate(merged, rows):
+    """画面上的行在合并列表中的起点（与 merged 连续对应），对不上为 None。"""
+    for offset in range(0, len(merged) - len(rows) + 1):
+        if all(same_row(merged[offset + index], row) for index, row in enumerate(rows)):
+            return offset
+    return None
 
 
 class RuleDecider:
     """
     Args:
-        mailbox: 信箱目录（读截图与已有答复）。
+        mailbox: 信箱目录（读截图、回执、GHL 的答复与决策日志）。
         ocr: ocr(array, roi) -> 文字列表（OfflineVision 的识别）。
         read_image: 路径 -> 画面数组（已归一化为 1280×720）。
+        clock: 当前时间（测试替身）。
     """
 
-    def __init__(self, mailbox, ocr, read_image, mode="leave"):
+    def __init__(self, mailbox, ocr, read_image, clock=time.time):
         self.mailbox = Path(mailbox)
         self.ocr = ocr
         self.read_image = read_image
-        self.mode = mode
-        self.visits = {}
+        self.clock = clock
+        self.visit = None
+        self.last_kind = None
+        self.restored = False
 
-    # ---------------------------------------------------------------- 状态
+    # ---------------------------------------------------------------- 访问与恢复
 
-    def state_for(self, request):
-        context = request.get("context") or {}
-        key = context.get("session_key") or f"{request['kind']}-{request['id']}"
-        if key not in self.visits:
-            self.visits[key] = VisitState(request["kind"], key, self.restore(key))
-        return self.visits[key]
+    def observe(self, request):
+        """Decider 每处理一个请求（任何种类）都告诉规则决策者，以判断访问是否连续。"""
+        if request.get("kind") not in visit_screens.READERS:
+            self.last_kind = request.get("kind")
 
-    def restore(self, key):
-        """决策者重启后：该会话最后一个答复中的状态（decisions.jsonl 按写入顺序）。"""
+    def visit_for(self, request):
+        kind = request["kind"]
+        if not self.restored:
+            self.restored = True
+            last = self.last_decision()
+            if last and (last.get("request") or {}).get("kind") == kind:
+                rule = (last.get("response") or {}).get("rule")
+                if isinstance(rule, dict) and rule.get("kind") == kind:
+                    self.visit, self.last_kind = Visit(rule), kind
+        if self.visit is None or self.visit.kind != kind or self.last_kind != kind:
+            key = (request.get("context") or {}).get("session_key") or f"{kind}-{request['id']}"
+            self.visit = Visit({"kind": kind, "key": key, "first_id": request["id"], "started": request.get("created_at") or self.clock()})
+        self.last_kind = kind
+        return self.visit
+
+    def last_decision(self):
         try:
             text = (self.mailbox / "decisions.jsonl").read_bytes().decode("utf-8", errors="replace")
         except OSError:
             return None
-        last = None
+        for line in reversed(text.split("\n")[:-1]):
+            try:
+                return json.loads(line)
+            except ValueError:
+                continue
+        return None
+
+    def receipt(self, request_id):
+        try:
+            return json.loads((self.mailbox / "receipts" / f"{request_id}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def ghl_answers(self, task):
+        """GHL 实况桥对 task 的答复（按请求 id）。"""
+        rows = {}
+        try:
+            text = (self.mailbox / "ghl" / "answers.jsonl").read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            return rows
         for line in text.split("\n")[:-1]:
             try:
                 row = json.loads(line)
             except ValueError:
                 continue
-            rule = (row.get("response") or {}).get("rule")
-            if isinstance(rule, dict) and rule.get("session_key") == key:
-                last = rule
-        return last
+            if row.get("task") == task:
+                rows[row.get("id")] = row
+        return rows
 
     # ---------------------------------------------------------------- 作答
 
     def answer(self, request):
-        """回答一个请求：返回答复字段（choice、reason，可有 x、y、expect），另带 rule（状态）与 reading（画面读数摘要）。"""
-        state = self.state_for(request)
-        state.steps += 1
+        """回答一个请求：返回答复字段（choice、reason，可有 x、y、expect、checks），另带 rule（访问状态）与 reading（读数摘要）。"""
+        visit = self.visit_for(request)
         kind = request["kind"]
+        visit.steps += 1
+        # 上一个答复的回执：是否真的发出了输入（算作进展）
+        dispatched = False
+        if visit.last and visit.last.get("request_id") != request["id"]:
+            receipt = self.receipt(visit.last["request_id"])
+            dispatched = bool(receipt and receipt.get("dispatched"))
+            if dispatched and visit.last.get("marks_exit"):
+                visit.exit = "dispatched"
+        before = json.dumps({k: v for k, v in visit.dump().items() if k not in ("steps", "idle", "log", "last")}, sort_keys=True, ensure_ascii=False)
         try:
-            array = self.read_image(self.mailbox / request["frame"])
-            reading = visit_screens.read_visit(kind, array, self.ocr)
+            reading = visit_screens.read_visit(kind, self.read_image(self.mailbox / request["frame"]), self.ocr)
         except Exception as exc:
             reading = {"screen": "unknown", "error": f"{type(exc).__name__}: {exc}"}
-        handler = getattr(self, f"_{kind}")
-        answer = handler(request, state, reading)
-        screen = reading.get("screen")
-        if screen == "unknown":
-            state.unknown += 1
-        elif answer.get("choice") != "stop":
-            state.unknown = 0
-        if screen == "unknown" and state.unknown >= UNKNOWN_LIMIT and answer.get("choice") not in ("done", "stop"):
-            answer = {"choice": "stop", "reason": f"unknown screen {state.unknown} times in a row ({reading.get('label') or reading.get('title') or '-'})"}
-        state.log.append(f"{request['context'].get('step') if request.get('context') else '-'}:{screen}->{answer['choice']}")
-        answer["rule"] = state.dump()
-        answer["reading"] = {key: value for key, value in reading.items() if key in ("screen", "label", "p", "toast", "selected", "error")}
+        answer = getattr(self, f"_{kind}")(request, visit, reading)
+        after = json.dumps({k: v for k, v in visit.dump().items() if k not in ("steps", "idle", "log", "last")}, sort_keys=True, ensure_ascii=False)
+        visit.idle = 0 if dispatched or before != after else visit.idle + 1
+        limit_steps, limit_seconds = BUDGETS[kind]
+        elapsed = (request.get("created_at") or self.clock()) - (visit.started or self.clock())
+        if answer["choice"] not in ("done", "stop"):
+            if visit.idle >= NO_PROGRESS:
+                answer = stop(f"no progress for {visit.idle} frames ({reading.get('screen')})")
+            elif visit.steps >= limit_steps:
+                answer = stop(f"the visit used its {limit_steps} steps")
+            elif elapsed > limit_seconds:
+                answer = stop(f"the visit took {elapsed:.0f} s, over {limit_seconds} s")
+        step = (request.get("context") or {}).get("step")
+        visit.log.append(f"{step}:{reading.get('screen')}->{answer['choice']}")
+        visit.last = {"request_id": request["id"], "choice": answer["choice"], "marks_exit": bool(answer.pop("_exit", False))}
+        answer["rule"] = visit.dump()
+        answer["reading"] = {key: value for key, value in reading.items() if key in ("screen", "label", "p", "toast", "selected", "error", "left", "cut")}
         return answer
 
-    def _wait_or_stop(self, state, reading, why):
-        return {"choice": "wait", "reason": why}
+    # ---------------------------------------------------------------- 相谈（L0：安全离开）
 
-    def _consult(self, request, state, reading):
+    def _consult(self, request, visit, reading):
         screen = reading["screen"]
-        if screen in ("main", "list", "service_dialog", "exchange_dialog", "toast"):
-            state.seen = True
-        if state.exiting and screen in ("left", "transition", "unknown"):
-            state.outside += 1
-            if screen == "left" or state.outside >= LEFT_AFTER:
-                return {"choice": "done", "reason": "left the 相談"}
-            return {"choice": "wait", "reason": "leaving the 相談"}
-        state.outside = 0
-        if not state.seen:
-            if screen in ("left", "transition", "unknown") and state.waits < START_WAITS:
-                state.waits += 1
-                return {"choice": "wait", "reason": "the 相談 is not on screen yet"}
+        own = screen in ("main", "list", "service_dialog", "exchange_dialog", "toast")
+        if own:
+            visit.seen = True
+        if visit.exit == "dispatched":
+            if screen == "left":
+                return {"choice": "done", "reason": "left the 相談 (the week screen)"}
+            if not own:
+                visit.away += 1
+                if visit.away >= AWAY_FRAMES:
+                    return {"choice": "done", "reason": f"left the 相談 ({visit.away} frames away from it)"}
+                return wait("leaving the 相談")
+            visit.away = 0
+            if screen == "main" and reading.get("exit"):
+                # 「終了」发出后仍在相谈主画面：再试，至多 EXIT_TRIES 次
+                if visit.exit_tries >= EXIT_TRIES:
+                    return stop("終了 did not leave the 相談")
+                visit.exit = None
+        if not visit.seen:
+            if screen in ("story", "popup") and visit.nudges < NUDGES:
+                visit.nudges += 1
+                return tap(None, f"{screen} before the 相談: tap a neutral point", point=NEUTRAL)
+            if screen in ("left", "transition", "unknown", "story", "popup"):
+                return wait("the 相談 is not on screen yet")
         if screen == "main":
             if reading.get("notice"):
-                return {"choice": "wait", "reason": "a P-item notice is showing"}
+                return wait("a P-item notice is showing")
             if reading.get("exit"):
-                state.exiting = True
-                return tap(reading["exit"], "L0: leave the 相談 (終了)", "終了")
-            return {"choice": "wait", "reason": "終了 is not read"}
+                visit.exit_tries += 1
+                answer = tap(reading["exit"], "L0: leave the 相談 (終了)", "終了", None if reading.get("banner") else label_check("相談"))
+                answer["_exit"] = True
+                return answer
+            return wait("終了 is not read")
         if screen in ("list", "service_dialog", "exchange_dialog", "other_dialog"):
             if reading.get("cancel"):
-                return tap(reading["cancel"], f"L0: cancel the {screen}", "キャンセル")
-            return {"choice": "wait", "reason": f"{screen}: キャンセル is not read"}
-        if screen in ("toast", "transition"):
-            return {"choice": "wait", "reason": screen}
+                checks = label_check("強化" if reading.get("service") == "upgrade" else "削除") if screen == "list" else None
+                return tap(reading["cancel"], f"L0: cancel the {screen}", "キャンセル", checks)
+            return wait(f"{screen}: キャンセル is not read")
+        if screen == "toast":
+            visit.toast += 1
+            if visit.toast > TOAST_WAITS:
+                visit.toast = 0
+                return tap(TOAST_TAP, "dismiss the message", "しました")
+            return wait("a message is showing")
+        if screen in ("story", "popup", "transition", "unknown"):
+            return wait(f"{screen} during the 相談")
         if screen == "left":
-            return {"choice": "done", "reason": "not on the 相談"}
-        return {"choice": "wait", "reason": f"unknown screen ({reading.get('label')})"}
+            return wait("the week screen before the exit: waiting")
+        return wait(f"unknown screen ({reading.get('label')})")
 
-    def _customize(self, request, state, reading):
+    # ---------------------------------------------------------------- 特别指导（L0：安全离开）
+
+    def _customize(self, request, visit, reading):
         ids = [item["id"] for item in request["candidates"]]
         screen = reading["screen"]
         if screen in ("list", "list_selected", "preview", "toast", "end_dialog"):
-            state.seen = True
+            visit.seen = True
         if screen == "end_dialog" and "dialog_confirm" in ids:
-            return {"choice": "dialog_confirm", "reason": "L0: confirm leaving 特別指導 (終了する)"}
-        if "dialog_cancel" in ids and screen != "end_dialog":
+            return {"choice": "dialog_confirm", "reason": "L0: confirm leaving 特別指導 (終了する)", "checks": [{"roi": END_DIALOG_ROI, "text": "終了確認"}]}
+        if "dialog_cancel" in ids:
             return {"choice": "dialog_cancel", "reason": f"L0: close the dialog ({screen})"}
-        if screen == "end_dialog" and "dialog_cancel" in ids:
-            # 尚未按过「終了」时出现的结束确认框（不应出现）：关闭后再按「終了」
-            return {"choice": "dialog_cancel", "reason": "the end dialog came before 終了 was pressed"}
         if screen == "toast" and "dismiss" in ids:
-            return {"choice": "dismiss", "reason": "dismiss the message over 終了"}
+            return {"choice": "dismiss", "reason": "dismiss the message over 終了", "checks": [{"roi": TOAST_ROI, "text": "しました"}]}
         if reading.get("notice"):
-            return {"choice": "wait", "reason": "a P-item notice is showing"}
-        if "finish" in ids:
-            state.exiting = True
-            return {"choice": "finish", "reason": "L0: leave 特別指導 (終了)"}
-        if "dismiss" in ids:
+            return wait("a P-item notice is showing")
+        if "finish" in ids and screen in ("list", "list_selected", "preview"):
+            visit.exit = "requested"
+            return {"choice": "finish", "reason": "L0: leave 特別指導 (終了)", "checks": label_check("特別指導")}
+        if "dismiss" in ids and screen == "toast":
             return {"choice": "dismiss", "reason": "dismiss the message over 終了"}
-        return {"choice": "wait", "reason": f"{screen}: 終了 is not on screen"}
+        return wait(f"{screen}: 終了 is not on screen")
 
-    def _drink_keep(self, request, state, reading):
+    # ---------------------------------------------------------------- 饮料保留（L1）
+
+    def _drink_keep(self, request, visit, reading):
+        ids = {item["id"] for item in request["candidates"]}
         screen = reading["screen"]
-        if screen == "keep":
-            state.seen = True
-            if reading.get("keep"):
-                return tap(reading["keep"], "L0: keep the drinks the game ticks (残す)", "残す")
-            return {"choice": "wait", "reason": "残す is not read"}
-        if screen == "left" and state.seen:
-            return {"choice": "done", "reason": "the drink-keep window closed"}
-        return {"choice": "wait", "reason": f"drink keep: {screen}"}
+        if screen != "keep":
+            if visit.seen and visit.exit == "dispatched":
+                return {"choice": "done", "reason": "the drink-keep window closed after 残す"}
+            if visit.seen and screen == "left":
+                return {"choice": "done", "reason": "the drink-keep window closed"}
+            return wait(f"drink keep: {screen}")
+        visit.seen = True
+        rows = reading["rows"]
+        title = [{"roi": [0, 70, 720, 330], "text": "所持上限"}]
+        st = visit.drinks or {"merged": None, "views": [], "target": None, "why": None, "ticks": None}
+        visit.drinks = st
+        if not rows:
+            return wait("no check box read")
+        # 1. 读全列表：列表有下文时先向下滚动读完，再合并两次读到的行（按文字对齐重叠部分）
+        if st["merged"] is None:
+            if reading.get("cut") and not st["views"]:
+                st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows]})
+                return {"choice": "scroll_down", "reason": "the checklist goes on below: read the rest", "checks": title}
+            if st["views"]:
+                top = st["views"][0]["rows"]
+                overlap = align(top, rows)
+                st["merged"] = [{"section": row["section"], "text": row["text"]} for row in top] + [{"section": row["section"], "text": row["text"]} for row in rows[overlap:]]
+                st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows]})
+            else:
+                st["merged"] = [{"section": row["section"], "text": row["text"]} for row in rows]
+                st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows]})
+            st["ticks"] = [None] * len(st["merged"])
+        merged = st["merged"]
+        offset = locate(merged, rows)
+        if offset is None:
+            return stop("drink keep: the rows on screen do not match the list read before")
+        for index, row in enumerate(rows):
+            st["ticks"][offset + index] = row["ticked"]
+        # 2. 目标：GHL 的答复（各行饮料名与各饮料的价值），保留价值最高的 capacity 瓶
+        if st["target"] is None:
+            target, why = self.drink_target(visit, st)
+            if target is None and why == "wait":
+                if self.clock() - (visit.started or self.clock()) < GHL_WAIT:
+                    return wait("waiting for GHL's drink-keep answer")
+                why = "no GHL answer in time"
+            st["target"], st["why"] = target, why
+        target = st["target"]
+        if target is None:
+            # GHL 没有答复：只在游戏的初始勾选完整时保留（手持的全部勾选、收到的不勾选、あと0個、一屏读全）
+            complete = (
+                reading.get("left") == 0 and len(st["views"]) == 1 and not reading.get("cut")
+                and all(row["ticked"] == (row["section"] == "held") for row in rows) and any(row["section"] == "held" for row in rows)
+            )
+            if complete and "keep" in ids:
+                visit.exit = "requested"
+                return {"choice": "keep", "reason": f"L0 rule ({st['why']}): keep the drinks the game ticks", "expect": "残す", "checks": title, "_exit": True}
+            return stop(f"drink keep: {st['why']}, and the game's initial ticks are not complete")
+        # 3. 逐个切换画面上的勾选框（读回后再切下一个）；画面外的行需要时滚动过去
+        for index, row in enumerate(rows):
+            if row["ticked"] != target[offset + index]:
+                candidate = f"toggle_{index}"
+                if candidate not in ids:
+                    return stop(f"drink keep: check box {index + 1} is not offered")
+                return {"choice": candidate, "reason": f"{'tick' if target[offset + index] else 'untick'} {row['text'][:24]}", "checks": title}
+        hidden = [m for m in range(len(merged)) if not offset <= m < offset + len(rows) and st["ticks"][m] != target[m]]
+        if hidden:
+            return {"choice": "scroll_down" if hidden[0] >= offset + len(rows) else "scroll_up", "reason": "a row to change is off screen", "checks": title}
+        if reading.get("left") != 0:
+            return wait(f"the boxes match GHL's answer, but 「あと N個選択」 reads {reading.get('left')}")
+        if "keep" not in ids:
+            return wait("残す is not read")
+        visit.exit = "requested"
+        return {"choice": "keep", "reason": f"keep: {st['why']}", "expect": "残す", "checks": title, "_exit": True}
 
-    def _deck_edit(self, request, state, reading):
-        return {"choice": "done", "reason": "L0: the harness's fixed flow picks the card"}
+    def drink_target(self, visit, st):
+        """
+        GHL 对本次访问的作答 → 合并后各行是否保留，或 (None, 原因)。各次读取（滚动前后）的请求各有一行答复：各行的饮料名
+        与各饮料的价值；保留价值最高的 capacity 瓶，同价按行序。有行未认出时不作答；没有答复时返回 (None, "wait")。
+        """
+        answers = self.ghl_answers("ghl/drink-keep")
+        merged = st["merged"]
+        names, values, capacity, policy = [None] * len(merged), {}, 3, "deck-value"
+        for view in st["views"]:
+            row = answers.get(view["request"])
+            if row is None:
+                return None, "wait"
+            if row.get("skip") and not row.get("names"):
+                return None, f"GHL skipped: {row['skip']}"
+            view_names = row.get("names") or []
+            if len(view_names) != len(view["rows"]):
+                return None, f"GHL's answer names {len(view_names)} rows, the screen showed {len(view['rows'])}"
+            offset = locate(merged, view["rows"])
+            for index, name in enumerate(view_names):
+                if names[offset + index] is None:
+                    names[offset + index] = name
+            values.update(row.get("values") or {})
+            capacity = int(row.get("capacity") or capacity)
+            policy = row.get("policy", policy)
+        if any(name is None for name in names):
+            return None, f"a row is not identified ({names})"
+        if any(name not in values for name in names):
+            return None, "GHL's answer has no value for a row's drink"
+        order = sorted(range(len(merged)), key=lambda index: (-values[names[index]], index))
+        keep = set(order[:capacity])
+        return [index in keep for index in range(len(merged))], f"GHL {policy}: keep {', '.join(names[index] for index in sorted(keep))}"
+
+    # ---------------------------------------------------------------- 卡牌编辑（L0）
+
+    def _deck_edit(self, request, visit, reading):
+        screen = reading["screen"]
+        if screen == "list_paid":
+            if reading.get("cancel") and not visit.exit:
+                visit.exit = "requested"
+                return tap(reading["cancel"], "a paid 相談 list reached the deck-edit handler: cancel it", "キャンセル")
+            return stop("a paid 相談 list is not an effect's pick: stopped for a person")
+        if screen in ("list_free", "dialog"):
+            return stop(f"deck edit ({reading.get('type')}): no rule before L4; stopped for a person")
+        if visit.exit and screen != "list_paid":
+            return stop("the paid list was cancelled; stopped for a person")
+        return wait(f"deck edit: {screen}")

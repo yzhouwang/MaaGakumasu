@@ -11,6 +11,8 @@ GHL（gakumas-headless-lab）按这些读数组装实况回放输入 LiveRun（s
 - week：周数（「中間まで N週」「最終試験まで N週」）、三维成长加成，以及请求中已读取的体力、P 点数与三维；
 - customize（特别指导）：顶部的 P 点数；改造预览画面另读卡牌名、菜单各选项的名称、价格与改造上限（还可改造的次数或「カスタマイズ上限」）、
   选中的选项与其价格，以及这张卡还可改造的总次数（「合計あと N回」）与本次特别指导还可改造的卡牌数（「あと N枚」）；
+- drink_keep（饮料保留）：各行的区段（收到的、手持的）、是否勾选与效果文字，「あと N個選択」与列表是否还有下文（visit_screens.py）；
+- deck_edit（卡牌编辑）：画面类别（事件或效果的选卡 list_free、相谈的付费列表 list_paid 等）、编辑种类与详情面板的卡牌名；
 - consult（相谈）：顶部的 P 点数、左上角的画面标签（相談、強化、削除等）；相谈主画面另读两个服务按钮（未用时的价格，或「交換済」
   与下次的价格）、「リフレッシュ」的剩余次数与 P 点数左侧正在扣除的 P；交換確認对话框另读商品名称、种类与交换前后的 P 点数，
   スキルカード強化、スキルカード削除对话框另读动作、卡牌名称（强化为强化前的卡牌）与前后的 P 点数；
@@ -385,6 +387,23 @@ def week_reading(vision, mailbox, request):
     return dict(fields, resources=request.get("state") or {}, items=reader.held_items(array), drinks=reader.held_drinks(array))
 
 
+def visit_reading(vision, mailbox, request):
+    """
+    饮料保留与卡牌编辑（visit_screens.py 的读取，规则决策者用同一份）：饮料保留为 {screen, rows: [{section, ticked, text}], left, cut}，
+    卡牌编辑为 {screen, type, selected}；GHL 的实况桥据此作答（task ghl/drink-keep、ghl/deck-edit）。
+    """
+    from utils.image_io import read_image
+    from produce.analysis import normalized_image
+    import visit_screens
+
+    array = normalized_image(read_image(mailbox / request["frame"]))
+    reading = visit_screens.read_visit(request["kind"], array, lambda image, roi: texts(vision, image, roi))
+    if request["kind"] == "drink_keep":
+        rows = [{"section": row["section"], "ticked": row["ticked"], "text": row["text"]} for row in reading.get("rows") or []]
+        return {"screen": reading["screen"], "rows": rows, "left": reading.get("left"), "cut": reading.get("cut")}
+    return {"screen": reading["screen"], "type": reading.get("type"), "selected": reading.get("selected")}
+
+
 class Reader:
     """按请求读画面；离线读整个信箱与实况逐条读共用。"""
 
@@ -421,6 +440,8 @@ class Reader:
                 row["customize"] = customize_reading(self.vision, self.catalog, self.mailbox, request)
             elif request["kind"] == "consult":
                 row["consult"] = consult_reading(self.vision, self.rewards, self.mailbox, request)
+            elif request["kind"] in ("drink_keep", "deck_edit"):
+                row[request["kind"]] = visit_reading(self.vision, self.mailbox, request)
         except Exception as exc:
             row["error"] = str(exc)
         return row

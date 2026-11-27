@@ -9,7 +9,7 @@
 - customize：list、list_selected（选中卡牌，上方为其详情与カスタマイズメニュー）、preview（改造预览）、toast、notice（P 道具
   的触发横幅）、end_dialog（特別指導終了確認）、other_dialog、transition、left；
 - drink_keep：keep（Pドリンク所持上限）、transition、left；
-- deck_edit：list、dialog、transition、left；
+- deck_edit：list_free（事件或效果的选卡：只有动作按钮，无价格、无「キャンセル」）、list_paid（相谈的付费列表）、dialog、transition、left；
 - 以上皆不是：unknown。
 """
 
@@ -49,7 +49,9 @@ CUSTOMIZE_LIST_MENU_ROI = [30, 445, 660, 150]
 NOTICE_ROI = [40, 430, 640, 100]
 # 饮料保留：标题（窗口高度随内容而变，底部「残す」固定：标题约 y 93–170）、行文字列（x 150–620）、勾选框列（x 605–655）
 DRINK_TITLE_ROI = [0, 70, 720, 330]
-DRINK_TEXT_ROI = [150, 280, 470, 820]
+DRINK_ITEMS_ROI = [40, 250, 560, 870]
+# 一行的文字与其勾选框中心的最大竖直距离（一行至多四行文字，约 150 像素高）
+ROW_REACH = 85
 DRINK_CHECK_COLUMN = (605, 655)
 DRINK_ROWS_TOP, DRINK_ROWS_BOTTOM = 280, 1100
 
@@ -358,41 +360,38 @@ def list_menu(items):
 
 
 def check_boxes(array):
-    """
-    勾选框列（x 605–655）中的勾选框：按色比找方块，返回 [(中心 y, 是否勾选)]（从上到下）。橙色为勾选，灰色为未勾选。
-    """
-    x0, x1 = DRINK_CHECK_COLUMN
-    region = array[DRINK_ROWS_TOP:DRINK_ROWS_BOTTOM, x0:x1].astype(int)
-    blue, green, red = region[..., 0], region[..., 1], region[..., 2]
-    orange = (red > 200) & (green > 90) & (green < 190) & (blue < 90)
-    grey = (abs(red - green) < 14) & (abs(green - blue) < 14) & (red > 150) & (red < 215)
-    boxes = []
-    for mask, ticked in ((orange, True), (grey, False)):
-        rows = mask.sum(axis=1) >= 12
-        start = None
-        for offset, value in enumerate(list(rows) + [False]):
-            if value and start is None:
-                start = offset
-            elif not value and start is not None:
-                if 18 <= offset - start <= 48:
-                    boxes.append((DRINK_ROWS_TOP + (start + offset) // 2, ticked))
-                start = None
-    return sorted(boxes)
+    """勾选框（Agent 的固定候选与本读取共用 produce/visits.py 的检测）。"""
+    from produce.visits import check_boxes as detect
+
+    return detect(array)
 
 
 def read_drink_keep(frame):
-    """饮料保留画面：各行（区段、勾选、文字、勾选框坐标）、「残す」按钮与「あと N個選択」。"""
+    """
+    饮料保留画面：各行（区段、勾选、效果文字、勾选框坐标）、「残す」按钮与「あと N個選択」。区段按「受け取ったドリンク」与
+    「手持ちのドリンク」两个标题的位置分；窗口的说明（「…所持数が上限に達しています」「…選んでください」）与图标处的杂字不计入行。
+    """
     title = frame.joined(DRINK_TITLE_ROI)
     if "所持上限" not in title:
         return {"screen": "left" if not title else "unknown", "title": title}
-    items = frame.texts(DRINK_TEXT_ROI)
+    items = frame.texts(DRINK_ITEMS_ROI)
     headers = {key: next((item["box"][1] for item in items if word in item["text"]), None) for key, word in (("received", "受け取った"), ("held", "手持ち"))}
-    boxes = check_boxes(frame.array)
+    top = (headers["received"] + 20) if headers["received"] is not None else DRINK_ROWS_TOP
+    texts = [
+        item for item in items
+        if item["box"][0] >= 150 and item["box"][1] >= top and not any(word in item["text"] for word in ("ドリンク", "所持数", "選んでください", "上限"))
+    ]
+    boxes = [(y, ticked) for y, ticked in check_boxes(frame.array) if y >= top]
     rows = []
     for index, (y, ticked) in enumerate(boxes):
-        top = (boxes[index - 1][0] + y) / 2 if index else DRINK_ROWS_TOP
-        bottom = (boxes[index + 1][0] + y) / 2 if index + 1 < len(boxes) else DRINK_ROWS_BOTTOM
-        lines = [item for item in items if top <= item["box"][1] + item["box"][3] / 2 < bottom and "ドリンク" not in item["text"]]
+        upper = (boxes[index - 1][0] + y) / 2 if index else top
+        lower = (boxes[index + 1][0] + y) / 2 if index + 1 < len(boxes) else DRINK_ROWS_BOTTOM
+        if headers["held"] is not None and y > headers["held"] > upper:
+            upper = headers["held"] + 20
+        if headers["held"] is not None and y < headers["held"] < lower:
+            lower = headers["held"]
+        # 勾选框在其行的竖直中部：行的文字不超出框中心上下 ROW_REACH 像素（下一行的勾选框在画面外时，其文字不并入本行）
+        lines = [item for item in texts if upper <= item["box"][1] + item["box"][3] / 2 < lower and abs(item["box"][1] + item["box"][3] / 2 - y) <= ROW_REACH]
         section = "held" if headers["held"] is not None and y > headers["held"] else "received" if headers["received"] is not None else None
         rows.append({
             "section": section,
@@ -405,9 +404,12 @@ def read_drink_keep(frame):
         "screen": "keep",
         "rows": rows,
         "keep": button(frame, "残す"),
-        "discard": button(frame, "捨てる"),
         "left": int(left.group(1)) if left else None,
         "headers": headers,
+        # 列表还有下文（收到两瓶时）：最下一行贴近列表底部，或最下一个勾选框之下还有文字（其勾选框在画面外），需要滚动读全
+        "cut": bool(boxes) and (
+            boxes[-1][0] > DRINK_ROWS_BOTTOM - 70 or any(item["box"][1] + item["box"][3] / 2 > boxes[-1][0] + ROW_REACH for item in texts)
+        ),
     }
 
 
@@ -429,8 +431,15 @@ def read_deck_edit(frame):
         return out
     empty = frame.find(EMPTY_DETAIL_ROI, "選択されていません") is not None
     name = None if empty else (frame.texts(DETAIL_NAME_ROIS["list"]) or [None])[0]
-    action = button(frame, label[-2:]) or button(frame, {"strengthen": "強化", "delete": "削除", "copy": "コピー", "exchange": "変換"}[kind])
-    out.update(screen="list", selected=None if empty else (name["text"] if name else None), action=action, rows=card_frames(frame.array, "list", 640, 1120))
+    action = button(frame, {"strengthen": "強化", "delete": "削除", "copy": "コピー", "変換": "変換", "exchange": "変換"}[kind])
+    cancel = button(frame, "キャンセル", left=True)
+    # 相谈的强化、删除列表（付费：按钮下方有价格，左侧有「キャンセル」）不是事件或效果的选卡
+    price = next((first_int(item["text"]) for item in frame.texts(BOTTOM_LOW_ROI) if first_int(item["text"]) is not None), None)
+    paid = cancel is not None or price is not None
+    out.update(
+        screen="list_paid" if paid else "list_free", selected=None if empty else (name["text"] if name else None), action=action,
+        cancel=cancel, price=price, rows=card_frames(frame.array, "list", 640, 1120),
+    )
     return out
 
 

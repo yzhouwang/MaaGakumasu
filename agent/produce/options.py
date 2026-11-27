@@ -10,7 +10,9 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.agent.agent_server import AgentServer
 
-from .decider import ExternalDecider, run_interactive
+from . import guard
+from .decider import ExternalDecider
+from .visits import run_drink_keep
 
 
 @AgentServer.custom_action("ProduceChooseWorkAuto")
@@ -484,16 +486,18 @@ class ProduceKeepDrinkAuto(CustomAction):
     ) -> bool:
         decider = ExternalDecider.load()
         if decider and decider.handles("drink_keep"):
-            # 外部决策：由决策者选择保留哪些饮料；保留窗口消失即完成，未完成时继续执行原有逻辑
+            # 外部决策：每步给出固定候选（各勾选框、「残す」、滚动），由决策者选择保留哪些饮料（produce/visits.py）；
+            # 非严格模式下窗口消失即完成，未完成时继续执行原有逻辑；规则决策者（严格模式）只在其答 done 时结束，否则停止任务
             def window_closed(frame):
                 flag = context.run_recognition("ProduceKeepDrinkFlag", frame)
                 return not (flag and flag.hit)
 
-            if not run_interactive(
-                context, decider, "drink_keep", is_done=window_closed,
-                session_key=f"drink-keep-{time.strftime('%Y%m%d-%H%M%S')}", screen_info={"type": "drink_keep"},
-            ):
-                return False
+            result = run_drink_keep(
+                context, decider, is_closed=window_closed, ocr=guard.live_ocr(context),
+                session_key=f"drink-keep-{time.strftime('%Y%m%d-%H%M%S')}",
+            )
+            if result is not None:
+                return result
             if window_closed(context.tasker.controller.post_screencap().wait().get()):
                 return True
             logger.info("保留饮料未由决策者完成，改用原有逻辑")

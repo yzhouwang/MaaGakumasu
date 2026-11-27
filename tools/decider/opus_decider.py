@@ -558,6 +558,9 @@ class Decider:
         deadline = created + self.agent_timeout - AGENT_MARGIN_S
         reading = {}
         ghl_note = ""
+        if getattr(self.args, "no_llm", False) and request["kind"] not in RULE_KINDS and self.rule is not None:
+            # 规则决策者据此判断同一种画面的请求是否连续（中间有别的种类即为新的访问）
+            self.rule.observe(request)
         if getattr(self.args, "no_llm", False) and request["kind"] in RULE_KINDS:
             started = time.time()
             answer = self.rule_decider().answer(request)
