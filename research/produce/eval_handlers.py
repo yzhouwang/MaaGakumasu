@@ -38,6 +38,9 @@ ENTRIES = {
     "customize": ("ProduceCustomizeExternal", {"ProduceCustomizeExternal": {"recognition": "DirectHit", "next": []}}),
     "deck_edit": ("ProduceDeckEditExternal", {"ProduceDeckEditExternal": {"recognition": "DirectHit", "next": []}}),
     "drink_keep": ("ProduceKeepDrinkFlag", {"ProduceKeepDrinkFlag": {"recognition": "DirectHit", "next": []}}),
+    # 主循环的入口：只保留相谈的两个后继（严格模式的节点与原有的商店标志），检验相谈画面走规则决策者而不是商店节点
+    # （GHL 的 docs/maagakumasu/NO_LLM.md §15）；访问结束之后入口找不到后继，任务在超时后结束
+    "consult_entry": ("ProduceEntry", {"ProduceEntry": {"next": ["[JumpBack]ProduceConsultExternalStrict", "[JumpBack]ProduceShoppingFlag"], "timeout": 5000}}),
 }
 CASES = [
     ("consult", "mailbox-20261118-035247", "consult-20261118-024451"),
@@ -222,7 +225,7 @@ def run_case(case, args, resource, FrameController, out_dir):
         time.sleep(0.2)
     ghl = FakeGhl(mailbox, controller, case.get("plan"), case.get("answers"), case.get("task"))
     ghl.start()
-    entry, override = ENTRIES[case["kind"]]
+    entry, override = ENTRIES[case.get("entry") or case["kind"]]
     started = time.time()
     job = tasker.post_task(entry, override)
     while not job.done and time.time() - started < args.case_timeout:
@@ -287,7 +290,7 @@ def judge(case, mailbox, work, inputs, status, elapsed, stop):
         if not stop.get("latched"):
             problems.append("stopped.json without the stop latch")
         end = "stop"
-    elif last.get("choice") == "done" and status == "succeeded":
+    elif last.get("choice") == "done" and (status == "succeeded" or case.get("entry")):
         end = "done"
     elif case["kind"] == "customize" and status == "succeeded" and last.get("choice") in ("finish", "dialog_confirm"):
         # 特别指导由处理本身离开：按「終了」（有剩余 P 时再按确认框的「終了する」）之后画面离开特别指导，处理返回
@@ -295,6 +298,8 @@ def judge(case, mailbox, work, inputs, status, elapsed, stop):
     else:
         end = f"neither done nor stop (task {status}, last answer {last.get('choice')})"
         problems.append(end)
+    if case.get("entry") and not requests:
+        problems.append("the main loop's entry did not reach the rule decider's 相談 handler")
     budget = {"consult": 200, "customize": 120, "drink_keep": 40, "deck_edit": 60}[case["kind"]]
     if len(requests) > budget:
         problems.append(f"{len(requests)} requests over the budget {budget}")
@@ -345,6 +350,12 @@ def build_cases(args):
         frames = [r["id"] for r in sorted(rows, key=lambda r: r["step"])]
         plan = visits[(mailbox, session)]["plan"]
         cases.append({"name": f"{kind}-{session}", "kind": kind, "mailbox": mailbox, "frames": frames + [after(mailbox, frames[-1])], "plan": plan})
+    # 主循环入口上的相谈：从访问的第一帧相谈主画面（人工标注）开始
+    rows = sorted(by_session[("mailbox-20261118-035247", "consult-20261118-024451")], key=lambda r: r["step"])
+    start = next(k for k, r in enumerate(rows) if (r.get("label") or {}).get("class") == "main")
+    frames = [r["id"] for r in rows[start:]]
+    cases.append({"name": "consult_entry-consult-20261118-024451", "kind": "consult", "entry": "consult_entry", "mailbox": "mailbox-20261118-035247",
+                  "frames": frames + [after("mailbox-20261118-035247", frames[-1])], "plan": visits[("mailbox-20261118-035247", "consult-20261118-024451")]["plan"]})
     # 饮料保留：三个不同信箱中帧数最少的访问
     taken = set()
     sessions = sorted(((k, v) for k, v in by_session.items() if v[0]["kind"] == "drink_keep"), key=lambda kv: len(kv[1]))
@@ -394,6 +405,8 @@ def main():
     resource = Resource()
     if not resource.post_bundle(ROOT / "assets" / "resource" / "base").wait().succeeded:
         raise RuntimeError("resource did not load")
+    if not resource.register_custom_recognition("ProduceConsultStrictReady", produce_actions.ProduceConsultStrictReady()):
+        raise RuntimeError("cannot register ProduceConsultStrictReady")
     for name, instance in (
         ("ProduceConsultExternal", produce_actions.ProduceConsultExternal()),
         ("ProduceCustomizeExternal", produce_actions.ProduceCustomizeExternal()),
