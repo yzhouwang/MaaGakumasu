@@ -173,7 +173,7 @@ class CustomizeLoopTest(unittest.TestCase):
         def record_receipt(self, request_id, choice, dispatched, point, why=""):
             self.receipts.append((request_id, choice, dispatched))
 
-    def run_customize(self, answers, screen="menu", confirm_on_exit=True, exit_visible=True, misses=0, **attrs):
+    def run_customize(self, answers, screen="menu", confirm_on_exit=True, exit_visible=True, misses=0, strict=False, **attrs):
         game = self.game = {"screen": screen, "misses": misses}
         context, controller = fake_context()
         self.controller = controller
@@ -233,6 +233,7 @@ class CustomizeLoopTest(unittest.TestCase):
         action._exit_button = lambda ctx, image: list(self.EXIT) if exit_visible and game["screen"] == "menu" else None
         action._menu_options = lambda ctx, image: []
         decider = self.decider = self.Decider(answers)
+        decider.strict = strict
         original = produce_actions.ExternalDecider
         produce_actions.ExternalDecider = SimpleNamespace(load=lambda: decider)
         try:
@@ -365,6 +366,14 @@ class CustomizeLoopTest(unittest.TestCase):
         result, game, clicks, requests = self.run_customize([], screen="stuck_panel")
         self.assertTrue(result)
         self.assertEqual((clicks, requests, game["screen"]), ([], [], "stuck_panel"))
+
+    def test_strict_a_panel_that_cannot_be_closed_stops_the_task(self):
+        # 严格模式（规则决策者）不交还原有流程：关不掉的面板落下停止闩、写停止记录，而不是返回 True 或只返回 False
+        result, game, clicks, requests = self.run_customize([], screen="stuck_panel", strict=True)
+        self.assertFalse(result)
+        self.assertTrue(STOP["latched"])
+        self.assertIn("盖住", self.decider.stopped[2])
+        self.assertEqual((clicks, requests), ([], []))
 
     def test_ready_only_inside_guidance(self):
         # 主循环在通用按钮节点之前经此进入：特别指导画面（含被盖住时）命中，离开后不命中，未启用外部决策时不命中

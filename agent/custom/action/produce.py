@@ -241,6 +241,9 @@ class ProduceCustomizeExternal(CustomAction):
                     time.sleep(self.STEP_DELAY)
                 overlays += 1
                 if overlays >= self.OVERLAY_TRIES:
+                    if strict:
+                        # 严格模式不交还原有流程，也不只返回 False（不停止任务）：落下停止闩、写 stopped.json（NO_LLM.md §6）
+                        return stop_task(context, decider, "customize", None, "严格模式：特别指导被盖住且关不掉")
                     ProduceCustomizeExternal._overlay_rounds += 1
                     if ProduceCustomizeExternal._overlay_rounds >= self.OVERLAY_ROUNDS:
                         logger.error("自定义：特别指导被盖住且关不掉，停止任务，请手动处理")
@@ -338,6 +341,8 @@ class ProduceCustomizeExternal(CustomAction):
             if tapped == "refused" and (STOP["latched"] or self._refused >= GUARD_REFUSALS):
                 return stop_task(context, decider, "customize", chosen.get("request_id"), f"守卫拒绝了 {self._refused} 次点击")
             time.sleep(self.STEP_DELAY)
+        if strict:
+            return stop_task(context, decider, "customize", None, "严格模式：未能离开特别指导")
         logger.warning("自定义：未能离开特别指导，交还主循环")
         return True
 
