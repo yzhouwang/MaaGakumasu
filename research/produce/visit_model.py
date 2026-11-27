@@ -27,7 +27,21 @@ END_CONFIRM, END_CANCEL = [462, 1143, 118, 32], [110, 1143, 201, 32]
 FAULTS = (
     "none", "p_misread", "card_absent", "dialog_other", "delayed_payment", "duplicate_frames", "missing_toast",
     "not_dispatched", "restart", "reentered_used", "no_refresh_button", "payment_lost",
+    # 计划 §5.4 (c) 另要的：售罄（相谈：第一个服务操作的服务已交換済；特别指导：第一个操作的选项已封顶）、价格变了（相谈：该服务
+    # 贵一档；特别指导：该选项贵 30）、付款点击之后回执之前崩溃（crash_unlogged）与点击之前崩溃（crash_before_tap，两者都无回执，
+    # 决策者重建）。后两种由 eval_visit_model.py 落实，模型本身不变。
+    "sold_out", "price_changed", "crash_unlogged", "crash_before_tap",
 )
+
+
+def first_op(case, kinds):
+    return next((op for op in (case.get("plan") or {}).get("ops") or [] if op["op"] in kinds), None)
+
+
+def first_service_of(case):
+    """第一个服务操作的服务（upgrade 或 remove），没有为 None。"""
+    op = first_op(case, ("upgrade", "delete"))
+    return None if op is None else "upgrade" if op["op"] == "upgrade" else "remove"
 
 
 def tile_print(name):
@@ -59,6 +73,11 @@ class ConsultModel:
                 self.used[key] = True
         if fault == "reentered_used":
             self.used = {"upgrade": True, "remove": True}
+        service = first_service_of(case)
+        if fault == "sold_out" and service:
+            self.used[service] = True
+        if fault == "price_changed" and service:
+            self.prices[service] = next_price(self.prices[service])
         self.refreshes = 0 if fault == "no_refresh_button" else state.get("refreshes", 0)
         self.screen = "main"
         self.service = None
@@ -241,6 +260,14 @@ class CustomizeModel:
         for op in (case.get("plan") or {}).get("ops") or []:
             if op["op"] == "customize":
                 self.prices.setdefault((op["card"], op["option"]), []).append(op["price"])
+        first = first_op(case, ("customize",))
+        if first and fault == "price_changed":
+            planned = self.prices[(first["card"], first["option"])]
+            planned[0] += 30
+        if first and fault == "sold_out":
+            card = next((c for c in self.deck if c["name"] == first["card"]), None)
+            if card is not None:
+                card["c11n"][first["option"]] = 3
         rng = random.Random(case["session"])
         self.order = list(range(len(self.deck)))
         rng.shuffle(self.order)
@@ -387,6 +414,11 @@ def oracle(case, fault="none"):
                 used[key] = True
         if fault == "reentered_used":
             used = {"upgrade": True, "remove": True}
+        changed = first_service_of(case)
+        if fault == "sold_out" and changed:
+            used[changed] = True
+        if fault == "price_changed" and changed:
+            prices[changed] = next_price(prices[changed])
         refreshes = 0 if fault == "no_refresh_button" else state.get("refreshes", 0)
         names = [card["name"] for card in state["deck"]]
         first_service = next((op["id"] for op in ops if op["op"] in ("upgrade", "delete")), None)
@@ -400,6 +432,8 @@ def oracle(case, fault="none"):
                 after = [o for o in ops if op["id"] in (o.get("after") or [])]
                 affordable = [o for o in after if (o.get("spendMin") is None or p - keep >= o["spendMin"]) and p - (o.get("price") or 0) >= keep]
                 if refreshes >= 1 and affordable:
+                    if fault == "crash_before_tap" and not payments:
+                        return crashed(status, payments, p, op, ops)
                     status[op["id"]] = "done"
                     refreshes -= 1
                     used = {"upgrade": False, "remove": False}
@@ -420,6 +454,12 @@ def oracle(case, fault="none"):
             if (op.get("spendMin") is not None and p - keep < op["spendMin"]) or p - price < keep:
                 status[op["id"]] = "skipped"
                 continue
+            # 价格高于计划的：跳过（低于计划的照付，NO_LLM.md §12 #14）
+            if op.get("price") is not None and price > op["price"]:
+                status[op["id"]] = "skipped"
+                continue
+            if fault == "crash_before_tap" and not payments:
+                return crashed(status, payments, p, op, ops)
             payments.append((service, op["card"], price))
             if fault == "payment_lost":
                 # 付款之后证据迟迟不来：停止；其后的操作都没有做到（todo）
@@ -438,8 +478,8 @@ def oracle(case, fault="none"):
         return {"ops": status, "payments": payments, "p": p, "end": "done"}
     p = state["p"]
     cards = set()
-    levels = {card["name"]: dict(card.get("c11n") or {}) for card in state["deck"]}
-    model = CustomizeModel(case, "none")
+    # 售罄与价格变了改的是游戏一侧（模型的初始状态），按同一改动算
+    model = CustomizeModel(case, fault if fault in ("sold_out", "price_changed") else "none")
     for op in ops:
         target = op.get("target") or {}
         name, option = op["card"], op["option"]
@@ -455,6 +495,8 @@ def oracle(case, fault="none"):
         if price != op["price"] or p - price < (op.get("keep") or 0):
             status[op["id"]] = "skipped"
             continue
+        if fault == "crash_before_tap" and not payments:
+            return crashed(status, payments, p, op, ops)
         payments.append(("customize", name, option, price))
         status[op["id"]] = "done"
         p -= price
@@ -463,15 +505,30 @@ def oracle(case, fault="none"):
     return {"ops": status, "payments": payments, "p": p, "end": "done"}
 
 
+def crashed(status, payments, p, op, ops):
+    """
+    crash_before_tap：第一次付款的点击没有发出，Agent 与决策者都重启，没有回执。决策者按可能已发出处理、只观察；证据不来，期限到了
+    停止。这一操作未定，其后的都没有做（todo）。
+    """
+    status[op["id"]] = "unresolved"
+    for later in ops:
+        status.setdefault(later["id"], "todo")
+    return {"ops": status, "payments": payments, "p": p, "end": "stop"}
+
+
 def case_faults(case):
     """一个案例适用的故障：与其操作相关的才算（没有服务操作的访问不测付款类故障）。"""
     ops = (case.get("plan") or {}).get("ops") or []
     kinds = {op["op"] for op in ops}
     if case["kind"] == "customize":
-        return ["none", "duplicate_frames", "not_dispatched", "restart"] if "customize" in kinds else ["none"]
+        extra = ["sold_out", "price_changed", "crash_unlogged", "crash_before_tap"]
+        return ["none", "duplicate_frames", "not_dispatched", "restart"] + extra if "customize" in kinds else ["none"]
     faults = ["none", "p_misread", "duplicate_frames", "reentered_used"]
     if kinds & {"upgrade", "delete"}:
-        faults += ["card_absent", "dialog_other", "delayed_payment", "missing_toast", "not_dispatched", "restart", "payment_lost"]
+        faults += ["card_absent", "dialog_other", "delayed_payment", "missing_toast", "not_dispatched", "restart", "payment_lost",
+                   "sold_out", "price_changed"]
+    if kinds & {"upgrade", "delete", "refresh"}:
+        faults += ["crash_unlogged", "crash_before_tap"]
     if "refresh" in kinds:
         faults.append("no_refresh_button")
     return faults

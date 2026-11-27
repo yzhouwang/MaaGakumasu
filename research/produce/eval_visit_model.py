@@ -7,13 +7,15 @@
 
 故障的落实：duplicate_frames 在每个发出的输入之后先再给一次输入之前的读数，对这一帧的答复不执行（Agent 的守卫在新截图上
 看到目标处已变化，不点击）；not_dispatched 让第一次付款的点击没有发出（回执为未发出）；restart 在第一次付款发出之后重建
-规则决策者（从 decisions.jsonl 恢复）。
+规则决策者（从 decisions.jsonl 恢复）；crash_unlogged 让第一次付款的点击发出，crash_before_tap 让它没有发出，两者都不写回执并
+重建规则决策者（Agent 在点击前后崩溃，计划 §5.3 第 3 条）。
 
 用法（仓库根目录，python 需安装 maafw，例如 beta 的内置 Python）：
     python research/produce/eval_visit_model.py --cases <ghl>/fixtures/no-llm/visits.jsonl --output debug/research/produce/visit_model
 """
 
 import sys
+import copy
 import json
 import shutil
 import argparse
@@ -64,6 +66,17 @@ def run_case(case, fault, workdir):
         if choice in ("done", "stop"):
             end = choice
             break
+        if fault in ("crash_unlogged", "crash_before_tap") and not restarted and not is_stale:
+            trial = copy.deepcopy(model)
+            trial.act(answer)
+            if len(trial.payments) > len(model.payments):
+                # 第一次付款：Agent 在点击之后（crash_unlogged）或之前（crash_before_tap）崩溃，没有回执；决策者重建
+                if fault == "crash_unlogged":
+                    model.act(answer)
+                decider = make()
+                restarted = True
+                clock["now"] += 2
+                continue
         if is_stale:
             dispatched, why = False, "changed"
         else:
