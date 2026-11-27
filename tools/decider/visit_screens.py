@@ -253,8 +253,13 @@ def read_consult(frame):
     label = frame.joined(LABEL_ROI)
     out = {"screen": "unknown", "label": label, "p": p_counter(frame), "spent": p_spent(frame)}
     dialog = frame.joined(DIALOG_ROI)
-    if "スキルカード強化" in dialog or "スキルカード削除" in dialog or ("しますか" in dialog and ("強化" in dialog or "削除" in dialog)):
-        service = "upgrade" if "強化" in dialog else "remove"
+    # 确认框：标题「スキルカード強化/削除」或问句「…を強化/削除しますか」。P 道具的触发横幅（「メンタルスキルカード強化時、…」）
+    # 也含「スキルカード強化」，后面紧跟「時」，不是确认框。服务按问句、再按标题定，不按区域内任意的「強化」（列表上方的
+    # 「強化確認」按钮也落在这一区域里）。
+    asks = re.search(r"(強化|削除)しますか", dialog)
+    title = re.search(r"スキルカード(強化|削除)(?!時)", dialog)
+    if asks or title:
+        service = "upgrade" if (asks or title).group(1) == "強化" else "remove"
         fields = exchange_fields(frame.texts(EXCHANGE_DIALOG_ROI), frame.texts(EXCHANGE_P_ROI))
         out.update(
             screen="service_dialog",
@@ -512,13 +517,17 @@ def read_deck_edit(frame):
         ax = action[0] + action[2] / 2
         for item in frame.texts(BOTTOM_LOW_ROI):
             cx = item["box"][0] + item["box"][2] / 2
-            if abs(cx - ax) <= 80 and action[1] + 25 <= item["box"][1] <= action[1] + 95 and first_int(item["text"]) is not None:
-                price = first_int(item["text"])
+            # 价格是按钮下方的一小块（宽不过约 220）且为正数；模糊背景上横跨全宽的「000」之类不算
+            value = first_int(item["text"])
+            if abs(cx - ax) <= 80 and item["box"][2] <= 220 and action[1] + 25 <= item["box"][1] <= action[1] + 95 and value:
+                price = value
     paid = cancel is not None or price is not None
     out.update(
         screen="list_paid" if paid else "list_free", selected=None if empty else (name["text"] if name else None), action=action,
         cancel=cancel, price=price, rows=card_frames(frame.array, "list", 640, 1120),
     )
+    # 找卡要点格：各格的中心与指纹（与相谈列表同一网格）
+    out["cells"] = grid_cells(frame.array, "list", out["rows"])
     return out
 
 
