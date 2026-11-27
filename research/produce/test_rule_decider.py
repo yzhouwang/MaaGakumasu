@@ -590,6 +590,11 @@ class ReviewFixesTest(unittest.TestCase):
         d = Driver(self)
         d.step("customize", {"screen": "list", "label": "特別指導"}, screen)
         self.assertEqual(d.step("customize", {"screen": "left", "label": "中間まで"}, left)["choice"], "done")
+        # 之后是剧情等别的画面也算离开；仍读到特别指导的画面就等
+        d = Driver(self)
+        d.step("customize", {"screen": "list", "label": "特別指導"}, screen)
+        self.assertEqual(d.step("customize", {"screen": "list", "label": "特別指導"}, left)["choice"], "wait")
+        self.assertEqual(d.step("customize", {"screen": "story", "label": ""}, left)["choice"], "done")
 
     def test_stop_after_another_kind_keeps_the_games_drink_ticks_at_once_and_runs_no_deck_edit(self):
         d = Driver(self)

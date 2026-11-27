@@ -366,9 +366,13 @@ class RuleDecider:
         screen = reading["screen"]
         if screen in ("list", "list_selected", "preview", "toast", "end_dialog", "notice"):
             visit.seen = True
-        if visit.seen and screen == "left" and "done" in ids:
-            # 处理在离开特别指导之后再问一次（严格模式）：两次独立的读取都说已离开，访问结束（--stop-after 据此停止）
-            return {"choice": "done", "reason": "left 特別指導"}
+        own = screen in ("list", "list_selected", "preview", "toast", "end_dialog", "notice")
+        if visit.seen and "done" in ids:
+            # 处理在离开特别指导之后再问一次（严格模式，候选 done、wait、stop）：处理的模板与这里的读取都说不是特别指导的画面，
+            # 访问结束（--stop-after 据此停止）。之后的画面不一定是行动选择画面（剧情、事件等），所以不要求 left
+            if not own:
+                return {"choice": "done", "reason": f"left 特別指導 (now {screen})"}
+            return wait(f"the handler saw 特別指導 left, but this frame reads {screen}")
         if visit.seen and visit.exit is None and screen != "end_dialog" and not self.l0_only("customize"):
             plan = rule_plans.pin_plan(self, visit, request)
             if plan == "wait":
