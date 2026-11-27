@@ -97,6 +97,23 @@ class Frame:
         return None
 
 
+def reading_order(items):
+    """
+    文字框按阅读顺序：竖直方向有重叠（中心相距不到较矮一框高度的六成）的为同一行，行从上到下、行内从左到右。按固定的 y 分桶
+    排序会把同一行里略高略低的两段拆到两行，顺序颠倒（「以降、ターン終了時、」与「好印象+1」）。
+    """
+    lines = []
+    for item in sorted(items, key=lambda item: item["box"][1] + item["box"][3] / 2):
+        center = item["box"][1] + item["box"][3] / 2
+        for line in lines:
+            if abs(line["center"] - center) <= 0.6 * min(line["height"], item["box"][3]):
+                line["items"].append(item)
+                break
+        else:
+            lines.append({"center": center, "height": item["box"][3], "items": [item]})
+    return [item for line in lines for item in sorted(line["items"], key=lambda item: item["box"][0])]
+
+
 def first_int(text):
     match = re.search(r"\d+", text or "")
     return int(match.group()) if match else None
@@ -443,7 +460,7 @@ def read_drink_keep(frame):
         rows.append({
             "section": section,
             "ticked": ticked,
-            "text": "".join(item["text"] for item in sorted(lines, key=lambda item: (item["box"][1] // 15, item["box"][0]))),
+            "text": "".join(item["text"] for item in reading_order(lines)),
             "box": [DRINK_CHECK_COLUMN[0], int(y) - 20, DRINK_CHECK_COLUMN[1] - DRINK_CHECK_COLUMN[0], 40],
         })
     left = re.search(r"あと(\d+)個", frame.joined(BOTTOM_LOW_ROI))

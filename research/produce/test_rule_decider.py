@@ -429,10 +429,14 @@ class ConsultPlanTest(unittest.TestCase):
         d.step("consult", main_screen(636))
         names = ["A", "B", "C", "D"]
         answers = [d.step("consult", list_screen("upgrade", names[i - 1] if i else None)) for i in range(5)]
-        # 四格都读过：滚动；滚动后的画面与之前相同（列表到底），再滚到上限后放弃
-        for _ in range(rule_plans.MAX_SCROLLS + 1):
+        # 四格都读过：向下滚动；滚动后的画面与之前相同（列表到底）就向上；两头都到底后放弃（未变的画面先等两帧）
+        for _ in range(40):
             answers.append(d.step("consult", list_screen("upgrade", "D")))
-        self.assertIn("scroll_down", [a["choice"] for a in answers])
+            if answers[-1].get("expect") == "キャンセル":
+                break
+        choices = [a["choice"] for a in answers]
+        self.assertIn("scroll_down", choices)
+        self.assertIn("scroll_up", choices)
         self.assertEqual((answers[-1]["choice"], answers[-1]["expect"]), ("tap", "キャンセル"))
         self.assertEqual(d.decider.visit.ops["op1"]["status"], "skipped")
 

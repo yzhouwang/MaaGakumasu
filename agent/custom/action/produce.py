@@ -70,10 +70,11 @@ class ProduceConsultExternal(CustomAction):
         decider = ExternalDecider.load()
         if not decider:
             return True
-        # 最后一次相谈要强化、购买、刷新后再强化和购买：50 步不够（2026-10-29 第 50 步时还剩 583 P）
+        # 最后一次相谈要强化、购买、刷新后再强化和购买：50 步不够（2026-10-29 第 50 步时还剩 583 P）；严格模式（规则决策者）下
+        # 找卡逐格点选，步数由决策者的预算管（GHL 的 docs/maagakumasu/NO_LLM.md §5.5：200 步），这里放宽到 210
         return run_interactive(
             context, decider, "consult", is_done=lambda image: False,
-            session_key=f"consult-{time.strftime('%Y%m%d-%H%M%S')}", screen_info={"type": "consult"}, max_steps=80,
+            session_key=f"consult-{time.strftime('%Y%m%d-%H%M%S')}", screen_info={"type": "consult"}, max_steps=210 if decider.strict else 80,
         )
 
 
@@ -210,7 +211,9 @@ class ProduceCustomizeExternal(CustomAction):
         # 严格模式（规则决策者）从访问一开始就生效：没有有效答复时不执行 fallback，上限时停止任务
         strict = bool(getattr(decider, "strict", False))
         self._refused, self._decider = 0, decider
-        for step in range(self.MAX_STEPS + self.LEAVE_STEPS):
+        # 严格模式下步数由决策者的预算管（120 步），这里放宽
+        max_steps = 130 if strict else self.MAX_STEPS
+        for step in range(max_steps + self.LEAVE_STEPS):
             if context.tasker.stopping or STOP["latched"]:
                 return False
             image = context.tasker.controller.post_screencap().wait().get()
@@ -252,7 +255,7 @@ class ProduceCustomizeExternal(CustomAction):
             else:
                 candidates, fallback = self._screen_candidates(context, image, exit_box), "finish" if exit_box else "dismiss"
             chosen = None
-            if step < self.MAX_STEPS and invalid < 3:
+            if step < max_steps and invalid < 3:
                 # step 数的是本次访问向决策者提出的请求（GHL 在第 0 步为访问作计划），不是循环轮次：关面板等轮次不提问
                 chosen = decider.ask(
                     "customize", image, candidates, fallback=fallback,

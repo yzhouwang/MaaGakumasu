@@ -32,7 +32,7 @@ import rule_plans
 from visit_screens import LABEL_ROI, TOAST_ROI, END_DIALOG_ROI
 
 # 每次访问的步数与用时（秒）上限，跨重新进入累计（NO_LLM.md §5.5）
-BUDGETS = {"consult": (80, 480), "customize": (55, 360), "drink_keep": (30, 180), "deck_edit": (30, 180)}
+BUDGETS = {"consult": (200, 900), "customize": (120, 600), "drink_keep": (40, 240), "deck_edit": (60, 300)}
 # 连续这么多帧没有进展（没有发出输入、访问状态没有变化）即停止
 NO_PROGRESS = 12
 # 访问开始前，剧情与获得物品的弹窗最多点这么多次（点画面中性处推进）
@@ -49,6 +49,21 @@ TOAST_TAP = [330, 970, 60, 30]
 GHL_WAIT = 20.0
 
 
+# 输入发出后画面未变时最多等的帧数
+STALE_WAITS = 2
+
+
+def signature(reading):
+    """画面读数的签名：执行器据以作答的字段（不含图案指纹的细节，只含可见格的数目与第一格的大致图案）。"""
+    keys = ("screen", "label", "p", "selected", "card", "toast", "dialog", "upgrade", "remove", "refreshes", "options", "cost", "left", "cut", "type")
+    out = {key: reading.get(key) for key in keys if key in reading}
+    if reading.get("rows") and isinstance(reading["rows"][0], dict):
+        out["ticks"] = [row.get("ticked") for row in reading["rows"]]
+    cells = reading.get("cells") or []
+    out["cells"] = [len(cells)] + ([round(sum(cells[0][3][:30]) / 300)] if cells and cells[0][3] else [])
+    return json.dumps(out, sort_keys=True, ensure_ascii=False, default=str)
+
+
 class Visit:
     """一次访问的进度（可序列化：写入每个答复的 rule 字段）。"""
 
@@ -58,6 +73,9 @@ class Visit:
         "drinks": None,
         # 按计划执行（rule_plans.py）：固定的计划、各操作的状态、当前操作的阶段、待定的付款、找卡的记忆、核对过的 P、本次已改造的卡
         "plan": None, "ops": {}, "stage": None, "pay": None, "grid": None, "pknown": None, "pchecks": 0, "cards": [], "opened": 0, "price": None,
+        "mains": 0,
+        # 上一个发出的输入所依据的画面签名，与等它变化的帧数（输入之后第一帧可能还是输入之前的画面）
+        "sig": None, "stale": 0,
     }
 
     def __init__(self, data):
@@ -229,7 +247,15 @@ class RuleDecider:
             reading = visit_screens.read_visit(kind, self.read_image(self.mailbox / request["frame"]), self.ocr)
         except Exception as exc:
             reading = {"screen": "unknown", "error": f"{type(exc).__name__}: {exc}"}
-        answer = getattr(self, f"_{kind}")(request, visit, reading)
+        sig = signature(reading)
+        if dispatched and visit.sig is not None and sig == visit.sig and visit.stale < STALE_WAITS:
+            # 输入已发出，画面却与输入之前完全相同：多半是游戏还没更新，等它变化，不按这一帧推进（至多 STALE_WAITS 帧）
+            visit.stale += 1
+            answer = wait("the screen has not changed since the last input")
+        else:
+            visit.stale = 0
+            answer = getattr(self, f"_{kind}")(request, visit, reading)
+            visit.sig = sig if answer["choice"] not in ("wait", "done", "stop") else None
         after = json.dumps({k: v for k, v in visit.dump().items() if k not in ("steps", "idle", "log", "last")}, sort_keys=True, ensure_ascii=False)
         visit.idle = 0 if dispatched or before != after else visit.idle + 1
         limit_steps, limit_seconds = BUDGETS[kind]
@@ -258,9 +284,10 @@ class RuleDecider:
         own = screen in ("main", "list", "service_dialog", "exchange_dialog", "toast", "notice")
         if own:
             visit.seen = True
+        if visit.seen and screen == "left" and not visit.pay:
+            # 见过相谈画面之后出现行动选择画面：相谈已经结束（正面的证据）
+            return {"choice": "done", "reason": "left the 相談 (the week screen)"}
         if visit.exit == "dispatched":
-            if screen == "left":
-                return {"choice": "done", "reason": "left the 相談 (the week screen)"}
             if not own:
                 visit.away += 1
                 if visit.away >= AWAY_FRAMES:
@@ -268,10 +295,13 @@ class RuleDecider:
                 return wait("leaving the 相談")
             visit.away = 0
             if screen == "main" and reading.get("exit"):
-                # 「終了」发出后仍在相谈主画面：再试，至多 EXIT_TRIES 次
+                # 「終了」发出后仍在相谈主画面：第一帧可能是点击之前的画面，等一帧；连续两帧仍在才再试，至多 EXIT_TRIES 次
+                visit.mains = (visit.mains or 0) + 1
+                if visit.mains < 2:
+                    return wait("終了 was sent: waiting for the scene to change")
                 if visit.exit_tries >= EXIT_TRIES:
                     return stop("終了 did not leave the 相談")
-                visit.exit = None
+                visit.exit, visit.mains = None, 0
         if visit.seen and visit.exit is None:
             plan = rule_plans.pin_plan(self, visit, request)
             if plan == "wait":

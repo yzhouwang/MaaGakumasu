@@ -5,7 +5,8 @@
 计划在访问的第一个答复时固定（只认该访问第一个会话的计划），之后的计划不再接手。
 
 找卡：点一格（只选中、不花钱），读详情面板上的卡名，名字对才继续；每格的图案指纹记下读到的名字，滚动后据此跳过读过的格；
-看完画面上的格再向下滚动，至多 MAX_PROBES 次点选与 MAX_SCROLLS 次滚动，找不到就取消、跳过该操作。
+看完画面上的格再向下滚动，每个操作至多 MAX_PROBES 次点选与 MAX_SCROLLS 次滚动，找不到就取消、跳过该操作。指纹表在整次访问中保留
+（同一图案对应的卡名不因操作而变），每个操作的点选与滚动次数另计。
 付款（确认框的确认、実行する、リフレッシュ）：记下付款前的基线，只发出一次；发出之后只观察，直到出现可归因于这次付款的证据
 （P 正好减少价格，且提示条点名这张卡或按钮显示交換済，或刷新次数减一）；PAY_FRAMES 帧仍无证据即停止，不再有别的付款。
 """
@@ -17,7 +18,7 @@ import unicodedata
 import visit_screens
 from visit_screens import LABEL_ROI, DETAIL_NAME_ROIS, TOAST_ROI, same_tile
 
-MAX_PROBES, MAX_SCROLLS = 24, 6
+MAX_PROBES, MAX_SCROLLS = 40, 12
 PAY_FRAMES = 10
 P_RECHECKS = 3
 # 列表的滚动：从格子区中部起手，向上拖约两行
@@ -105,7 +106,7 @@ def next_op(visit):
 
 def skip(visit, op, why):
     visit.ops[op["id"]] = {"status": "skipped", "why": why}
-    visit.stage, visit.grid = None, None
+    visit.stage = None
     return None
 
 
@@ -129,9 +130,22 @@ def probe(visit, reading, target, grid, list_checks, upgraded=None):
     别的卡的格跳过，本画面（这次滚动之后）点过的位置不再点。都没有则滚动（位置记录清空）；用完次数返回 "absent"。
     返回 ("found" | "absent" | 答复)。
     """
-    g = visit.grid or {"tiles": [], "probes": 0, "scrolls": 0, "last": None, "view": []}
+    g = visit.grid or {"tiles": [], "probes": 0, "scrolls": 0, "last": None, "view": [], "op": None}
     visit.grid = g
     cells = reading.get("cells") or []
+    if g.get("op") != target:
+        # 新的操作：点选与滚动的次数、本画面点过的位置重新计；指纹表保留；先向下找，到底后向上
+        g.update(probes=0, scrolls=0, last=None, view=[], op=target, direction="down", turned=False, seen=None, scrolled=False, exhausted=False)
+    prints = [cell[3] for cell in cells if cell[3]]
+    if g.get("scrolled") and g.get("seen") is not None:
+        # 刚滚动过：画面上的格与滚动前完全相同，说明已到这一头，换个方向（只换一次）
+        same = len(prints) == len(g["seen"]) and all(same_tile(a, b) for a, b in zip(prints, g["seen"]))
+        if same and not g.get("turned"):
+            g["direction"], g["turned"] = ("up" if g.get("direction") == "down" else "down"), True
+        elif same:
+            g["exhausted"] = True
+    g["scrolled"] = False
+    g["seen"] = prints
     selected = reading.get("selected") if grid == "list" else reading.get("card")
     if g["last"] is not None and selected:
         entry = next((tile for tile in g["tiles"] if same_tile(tile[0], g["last"]["print"])), None)
@@ -154,12 +168,14 @@ def probe(visit, reading, target, grid, list_checks, upgraded=None):
         g["last"] = {"print": choice[3]}
         g["view"].append([choice[0], choice[1]])
         return tap(None, f"select a card in the grid (row {choice[0] + 1}, column {choice[1] + 1}) to read its name", checks=list_checks, point=choice[2])
-    if g["scrolls"] >= MAX_SCROLLS:
+    if g["scrolls"] >= MAX_SCROLLS or g.get("exhausted"):
         return "absent"
     g["scrolls"] += 1
     g["view"] = []
+    g["scrolled"] = True
     begin, end = SCROLL[grid]
-    return {"choice": "scroll_down", "reason": "every card on screen read: scroll the grid", "checks": list_checks, "_scroll": [begin, end]}
+    direction = g.get("direction", "down")
+    return {"choice": f"scroll_{direction}", "reason": f"every card on screen read: scroll the grid {direction}", "checks": list_checks, "_scroll": [begin, end]}
 
 
 # ---------------------------------------------------------------- 付款
@@ -202,7 +218,7 @@ def settle(decider, visit, reading):
     if resolved:
         visit.ops[op["id"]] = {"status": "done", "p_after": p}
         visit.pknown = p
-        visit.pay, visit.stage, visit.grid = None, None, None
+        visit.pay, visit.stage = None, None
         if pay["kind"] == "customize":
             visit.cards = sorted(set(visit.cards or []) | {base(base_line["card"])})
         return None
@@ -363,12 +379,21 @@ def cancel_to_main(reading, why):
 
 
 def option_index(options, wanted):
-    """菜单中与计划选项名对得上的位置（归一化后相同，或一方是另一方的开头：OCR 常丢掉末尾的「-」「+」）。"""
-    want = norm(wanted).replace("夕", "タ")
-    for index, option in enumerate(options or []):
-        label = norm(option.get("label")).replace("夕", "タ").replace("値", "値").replace("值", "値")
-        if label and (label == want or label.startswith(want.rstrip("+-")) or want.startswith(label.rstrip("+-"))):
-            return index
+    """
+    菜单中与计划选项名对得上的位置：去掉末尾的「+」「-」后完全相同（OCR 常丢掉末尾的符号）；没有时取字符相似度至少 0.85、
+    且比次高的高出 0.1 的那个（OCR 读错一两个字）；都没有为 None。不用前缀匹配：「元気+」不能当作「元気分パラメータ追加」。
+    """
+    import difflib
+
+    clean = lambda text: norm(text).replace("夕", "タ").replace("值", "値").rstrip("+-＋－")
+    want = clean(wanted)
+    labels = [clean(option.get("label")) for option in options or []]
+    exact = [index for index, label in enumerate(labels) if label and label == want]
+    if len(exact) == 1:
+        return exact[0]
+    scores = sorted(((difflib.SequenceMatcher(None, label, want).ratio(), index) for index, label in enumerate(labels) if label), reverse=True)
+    if scores and scores[0][0] >= 0.85 and (len(scores) == 1 or scores[0][0] - scores[1][0] >= 0.1):
+        return scores[0][1]
     return None
 
 
