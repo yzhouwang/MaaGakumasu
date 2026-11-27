@@ -101,6 +101,23 @@ def run_session(frames, readings, answers, workdir):
     return result
 
 
+def claude_kept(frames, readings, answers):
+    """
+    Claude 当时保留的饮料：访问最后一帧（Claude 在其上按「残す」）勾选的行，名字取 GHL 对该帧的识别。Claude 没有作答的访问
+    （第 14 次实况的五个，登录已过期）为 None；列表有下文（cut）或读到的手持少于三瓶时只是画面上的部分，标为 partial。
+    """
+    last = frames[-1]
+    if (last.get("claude") or {}).get("source") != "model" or (last.get("claude") or {}).get("choice") == "wait":
+        return None
+    reading, answer = readings.get(last["id"]) or {}, answers.get(last["id"]) or {}
+    rows, names = reading.get("rows") or [], answer.get("names") or []
+    if len(rows) != len(names):
+        return {"kept": None, "why": "the last frame's rows are not all named"}
+    held = sum(1 for row in rows if row.get("section") == "held")
+    kept = sorted(str(name) for row, name in zip(rows, names) if row.get("ticked"))
+    return {"kept": kept, "partial": bool(reading.get("cut")) or held < 3}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--manifest", type=Path, required=True)
@@ -135,7 +152,7 @@ def main():
             done += 1
             wrong += not ok
         out.append({"session": key, "kept": got["kept"], "expected": want.get("kept"), "ok": ok if got["kept"] is not None else None,
-                    "why": got["why"], "steps": got["steps"], "claude": frames[0]["claude"].get("reason")})
+                    "why": got["why"], "steps": got["steps"], "claude": claude_kept(frames, readings, answers)})
     shutil.rmtree(work, ignore_errors=True)
     with open(args.output / "results.jsonl", "w", encoding="utf-8") as handle:
         for row in out:
@@ -144,6 +161,14 @@ def main():
     for row in out:
         mark = "ok" if row["ok"] else "WRONG" if row["ok"] is False else "none"
         print(f"{mark:5} {row['session'][-38:]} kept {row['kept']} expected {row['expected']} | {str(row['why'])[:110]}")
+    # 与 Claude 当时保留的比较（只报告）
+    compared = [row for row in out if row["claude"] and row["claude"].get("kept") is not None and row["expected"] is not None]
+    same = [row for row in compared if row["claude"]["kept"] == sorted(row["expected"])]
+    print(f"Claude's keep (the last frame's ticks) against the bench decider's: {len(same)} of {len(compared)} the same")
+    for row in compared:
+        if row not in same:
+            print(f"  differs {row['session'][-38:]}: Claude {row['claude']['kept']}{' (partial)' if row['claude'].get('partial') else ''}, "
+                  f"bench {sorted(row['expected'])}")
 
 
 if __name__ == "__main__":
