@@ -31,10 +31,11 @@ LABEL_ROI = [0, 28, 200, 58]
 BOTTOM_ROI = [0, 1040, 720, 140]
 # 底部按钮下方的价格（列表的「強化 100」）与饮料保留的「あと N個選択」
 BOTTOM_LOW_ROI = [0, 1176, 720, 50]
-# 提示条（「…を強化しました」「…をカスタマイズしました」，约 y 970–1000）
-TOAST_ROI = [0, 940, 720, 90]
-# 确认框的标题与提示语（スキルカード強化，约 y 260；「…しますか」，约 y 344）
-DIALOG_ROI = [0, 240, 720, 150]
+# 提示条（「…を強化しました」「…をカスタマイズしました」，约 y 970–1000；卡名长时折成两行）
+TOAST_ROI = [0, 930, 720, 120]
+# 确认框的标题与提示语（スキルカード強化，约 y 260；「…しますか」，约 y 344）。确认框的高度随内容而变（删除只列一张卡，
+# 标题约在 y 575），在这一带中找
+DIALOG_ROI = [0, 200, 720, 520]
 # 特别指导结束确认框（标题约 y 919，提示语约 y 1005–1041）
 END_DIALOG_ROI = [0, 900, 720, 160]
 # 列表上方详情面板中卡牌名（相谈列表、卡牌编辑约 y 104；特别指导选中卡牌约 y 176），名称在图标右侧 x ≥ 180
@@ -152,9 +153,9 @@ def box_center(box):
 
 
 def toast_text(frame):
-    """提示条的文字（「…を強化しました」等），没有为 None。"""
-    item = frame.find(TOAST_ROI, "しました")
-    return item["text"] if item else None
+    """提示条的文字（「…を強化しました」等，折成两行时拼起来），没有为 None。"""
+    text = "".join(item["text"] for item in reading_order(frame.texts(TOAST_ROI)))
+    return text if "しました" in text else None
 
 
 def toast_fields(text):
@@ -270,6 +271,10 @@ def read_consult(frame):
     if toast:
         out.update(screen="toast", toast=toast)
         return out
+    if "時、" in frame.joined(NOTICE_ROI):
+        # P 道具、支援的触发横幅（盖在相谈主画面上，或相谈之后盖在行动选择画面、剧情上）：等它离开
+        out["screen"] = "notice"
+        return out
     if "強化" in label or "削除" in label:
         service = "upgrade" if "強化" in label else "remove"
         out["service"] = service
@@ -298,14 +303,14 @@ def read_consult(frame):
         return out
     exit_box = button(frame, "終了", right=True)
     exchange = button(frame, "交換する")
-    if "時、" in frame.joined(NOTICE_ROI) and ("相談" in label or exit_box or exchange):
-        # P 道具、支援的触发横幅盖在相谈主画面上：等它离开
-        out["screen"] = "notice"
-        return out
     if exit_box or exchange:
         # 相谈主画面（左上角的标签可能被任务横幅盖住：此时 P 点数读不到，执行器等它离开）
         row, refresh, spent = (frame.texts(roi) for roi in (SERVICE_ROW_ROI, REFRESH_ROI, P_SPENT_ROI))
         fields = service_fields(row, refresh, spent, refresh_badge(frame.array))
+        if fields["upgrade"] is None and fields["remove"] is None:
+            # 强化、删除那一行被挡住（买到的卡、P 道具大图显示在中部）：获得物品的弹窗，等它离开
+            out["screen"] = "popup"
+            return out
         out.update(screen="main", exit=exit_box, exchange=exchange, banner=("相談" not in label) or None)
         out.update({key: fields[key] for key in ("upgrade", "remove", "refreshes")})
         out["refresh"] = refresh_button(frame)
@@ -323,6 +328,10 @@ def read_consult(frame):
         return out
     if "まで" in label or "週" in label:
         out["screen"] = "left"
+        return out
+    if "次へ" in frame.joined([0, 760, 720, 480]):
+        # 结果画面（「タップして次へ」、親愛度ボーナス 等）：不是相谈的画面
+        out["screen"] = "unknown"
         return out
     out["screen"] = "transition" if not label or "相談" in label else "unknown"
     return out
@@ -497,8 +506,14 @@ def read_deck_edit(frame):
     name = None if empty else (frame.texts(DETAIL_NAME_ROIS["list"]) or [None])[0]
     action = button(frame, {"strengthen": "強化", "delete": "削除", "copy": "コピー", "変換": "変換", "exchange": "変換"}[kind])
     cancel = button(frame, "キャンセル", left=True)
-    # 相谈的强化、删除列表（付费：按钮下方有价格，左侧有「キャンセル」）不是事件或效果的选卡
-    price = next((first_int(item["text"]) for item in frame.texts(BOTTOM_LOW_ROI) if first_int(item["text"]) is not None), None)
+    # 相谈的强化、删除列表（付费：按钮正下方有价格，左侧有「キャンセル」）不是事件或效果的选卡；价格只认按钮正下方的数字
+    price = None
+    if action:
+        ax = action[0] + action[2] / 2
+        for item in frame.texts(BOTTOM_LOW_ROI):
+            cx = item["box"][0] + item["box"][2] / 2
+            if abs(cx - ax) <= 80 and action[1] + 25 <= item["box"][1] <= action[1] + 95 and first_int(item["text"]) is not None:
+                price = first_int(item["text"])
     paid = cancel is not None or price is not None
     out.update(
         screen="list_paid" if paid else "list_free", selected=None if empty else (name["text"] if name else None), action=action,

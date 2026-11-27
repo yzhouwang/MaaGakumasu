@@ -393,7 +393,10 @@ class RuleDecider:
             return wait("no check box read")
         # 1. 读全列表：列表有下文时先向下滚动读完，再合并两次读到的行（按文字对齐重叠部分）
         if st["merged"] is None:
-            if reading.get("cut") and not st["views"]:
+            # 列表可能有下文：读到贴底的行，或手持的行少于三瓶（游戏持有三瓶；只有两瓶时一次收到两瓶是唯一的例外，滚动一次也
+            # 就知道）：向下滚动读完（滚动不改变游戏里的任何东西）
+            held = sum(1 for row in rows if row["section"] == "held")
+            if (reading.get("cut") or held < 3) and not st["views"]:
                 st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows]})
                 return {"choice": "scroll_down", "reason": "the checklist goes on below: read the rest", "checks": title}
             if st["views"]:
@@ -424,9 +427,11 @@ class RuleDecider:
         target = st["target"]
         if target is None:
             # GHL 没有答复：只在游戏的初始勾选完整时保留（手持的全部勾选、收到的不勾选、あと0個、一屏读全）
+            # 合并后的每一行在最后读到时都是游戏的默认勾选（手持的勾选、收到的不勾选），且没有切换过、「あと0個」
+            sections = [row["section"] for row in merged]
             complete = (
-                not st["mutated"] and reading.get("left") == 0 and len(st["views"]) == 1 and not reading.get("cut")
-                and all(row["ticked"] == (row["section"] == "held") for row in rows) and any(row["section"] == "held" for row in rows)
+                not st["mutated"] and reading.get("left") == 0 and all(tick is not None for tick in st["ticks"])
+                and all(st["ticks"][index] == (sections[index] == "held") for index in range(len(merged))) and "held" in sections
             )
             if complete and "keep" in ids:
                 visit.exit = "requested"
@@ -477,7 +482,13 @@ class RuleDecider:
             return None, f"a row is not identified ({names})"
         if any(name not in values for name in names):
             return None, "GHL's answer has no value for a row's drink"
-        order = sorted(range(len(merged)), key=lambda index: (-values[names[index]], index))
+        # 同价时先保留此刻已勾选的（同一种饮料的几瓶是同一样东西：保留已勾选的那瓶不用多点），再按行序
+        ticked = {}
+        for view in st["views"]:
+            offset = locate(merged, view["rows"])
+            for index, row in enumerate(view["rows"]):
+                ticked.setdefault(offset + index, bool(row.get("ticked")))
+        order = sorted(range(len(merged)), key=lambda index: (-values[names[index]], 0 if ticked.get(index) else 1, index))
         keep = set(order[:capacity])
         return [index in keep for index in range(len(merged))], f"GHL {policy}: keep {', '.join(names[index] for index in sorted(keep))}"
 

@@ -36,7 +36,9 @@ def check_boxes(array):
             if value and start is None:
                 start = offset
             elif not value and start is not None:
-                if 18 <= offset - start <= 48:
+                # 列表下缘切掉一半的勾选框（滚动可见部分）：贴着下缘、至少 8 像素高也算
+                cut = offset >= len(rows) - 1 and offset - start >= 8
+                if 18 <= offset - start <= 48 or cut:
                     boxes.append((ROWS_TOP + (start + offset) // 2, ticked))
                 start = None
     return sorted(boxes)
