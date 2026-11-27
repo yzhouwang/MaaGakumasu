@@ -214,5 +214,34 @@ def ghl_frame(result, drink_boxes=None):
     ring = state.get("turn_ring") or {}
     if ring.get("status") == "observed":
         frame["turnTypes"] = ring["remaining"]
+    anomaly = anomaly_block(state)
+    if anomaly is not None:
+        frame["anomaly"] = anomaly
     frame["unknown"] = sorted(key for key, value in frame.items() if value is None)
     return frame
+
+
+# 非凡（アノマリー）HUD 的字段（agent/produce/state.py ANOMALY_FIELDS）在 GHL 帧中的键名。
+ANOMALY_KEYS = (
+    ("stance", "stance"),
+    ("stance_stage", "stage"),
+    ("full_power_charge", "fullPowerCharge"),
+    ("next_stance", "nextStance"),
+    ("transition_after_turns", "turnsToNext"),
+    ("held_cards_count", "held"),
+    ("held_cards_capacity", "heldCap"),
+)
+
+
+def anomaly_block(state):
+    """读取器确认非凡 HUD（姿态图标）时返回 GHL 的 anomaly 字段，否则返回 None（逻辑与感性的帧不变）。
+
+    读不到的字段为 None，从不当作 0；热意取自 Buff 列，未列出时为 None（是否为 0 由 GHL 判断）。
+    GHL 用姿态、阶段、全力值与热意重设回放的状态；保留卡只给张数，GHL 只拿它核对自己的保留区，不改写。
+    """
+    anomaly = state.get("anomaly") or {}
+    if not anomaly.get("hud_present"):
+        return None
+    block = {target: (anomaly.get(source) or {}).get("value") for source, target in ANOMALY_KEYS}
+    block["enthusiasm"] = next((buff["value"] for buff in state.get("buffs") or [] if buff["key"] == "enthusiasm"), None)
+    return block
