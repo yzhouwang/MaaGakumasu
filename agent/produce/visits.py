@@ -84,7 +84,8 @@ def run_drink_keep(context, decider, *, is_closed, ocr, session_key, max_steps=3
     invalid, refused = 0, 0
     # 严格模式（规则决策者）从一开始就生效：只在决策者答 done 时结束，不交还原有逻辑
     strict = bool(getattr(decider, "strict", False))
-    for step in range(max_steps):
+    # 严格模式下步数由决策者的预算管（40 步），这里放宽到 45
+    for step in range(max(max_steps, 45) if strict else max_steps):
         if context.tasker.stopping or STOP["latched"]:
             return False
         image = context.tasker.controller.post_screencap().wait().get()

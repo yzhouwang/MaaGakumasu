@@ -167,7 +167,7 @@ class ExternalDecider:
                 if isinstance(response.get("expect"), str) and response["expect"]:
                     result["expect"] = response["expect"]
                 # 规则决策者（--no-llm）的答复：画面上须核对的文字、付款操作的 id 与严格模式（不交还原有流程）
-                for key in ("checks", "op", "strict"):
+                for key in ("checks", "op", "strict", "ticked"):
                     if response.get(key) is not None:
                         result[key] = response[key]
                 return result
@@ -323,6 +323,9 @@ def guarded_swipe(context, decider, kind, request_id, begin, end, *, choice="scr
             if decider is not None and hasattr(decider, "record_receipt"):
                 decider.record_receipt(request_id, choice, False, begin, "guard")
             return False
+    if STOP["latched"]:
+        # 核对期间别处落下了停止闩：不滑动
+        return False
     context.tasker.controller.post_swipe(int(begin[0]), int(begin[1]), int(end[0]), int(end[1]), duration).wait()
     if decider is not None and hasattr(decider, "record_receipt"):
         decider.record_receipt(request_id, choice, True, begin)

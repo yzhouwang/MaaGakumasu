@@ -145,9 +145,10 @@ class ProduceDeckEditExternal(CustomAction):
         kind = deck_edit_type(context, image)
         if not decider or not kind:
             return True
+        # 严格模式下步数由决策者的预算管（60 步），这里放宽到 65
         finished = run_interactive(
             context, decider, "deck_edit", is_done=lambda frame: deck_edit_type(context, frame) is None,
-            session_key=f"deck-edit-{time.strftime('%Y%m%d-%H%M%S')}", screen_info={"type": kind},
+            session_key=f"deck-edit-{time.strftime('%Y%m%d-%H%M%S')}", screen_info={"type": kind}, max_steps=65 if decider.strict else 50,
         )
         if not finished:
             return False
@@ -218,6 +219,12 @@ class ProduceCustomizeExternal(CustomAction):
     SETTLE_S, SETTLE_POLL = 6.0, 0.5
     # 各按钮处应读到的文字（点击守卫 guard.py 读到才点击）；选项、网格与提示条只查禁止的文字
     EXPECT = {"finish": "終了", "customize": "カスタマイズ", "execute": "実行", "back": "一覧", "dialog_cancel": "キャンセル", "dialog_confirm": "終了"}
+    # 严格模式下离开特别指导之后的确认请求的候选
+    LEFT_CANDIDATES = [
+        {"id": "done", "label": "已离开特别指导，访问结束", "box": [0, 0, 0, 0]},
+        {"id": "wait", "label": "等待画面变化", "box": [0, 0, 0, 0]},
+        {"id": "stop", "label": "停止任务、等人处理", "box": [0, 0, 0, 0]},
+    ]
     # 守卫用的识别（测试替身）；None 时经 MaaFramework 识别
     ocr = None
 
@@ -240,7 +247,29 @@ class ProduceCustomizeExternal(CustomAction):
             dialog = self._dialog(context, image)
             state = None if dialog else self.guide_state(context, image)
             if state == "left":
-                return True
+                if not (strict and asked):
+                    return True
+                # 严格模式：画面离开特别指导之后再问决策者一次（它独立读这一帧），由它答 done 结束访问（--stop-after 在此停止任务），
+                # 答 wait 再看下一帧；不交还原有流程（GHL 的 docs/maagakumasu/NO_LLM.md §15）
+                chosen = decider.ask(
+                    "customize", image, self.LEFT_CANDIDATES, fallback="done",
+                    context={"session_key": session_key, "step": asked}, stopping=lambda: context.tasker.stopping,
+                )
+                asked += 1
+                if context.tasker.stopping:
+                    return False
+                if chosen and chosen["id"] == "stop":
+                    return stop_task(context, decider, "customize", chosen.get("request_id"), chosen.get("reason") or "决策者要求停止")
+                if chosen and chosen["id"] == "done":
+                    return True
+                if chosen is None:
+                    invalid += 1
+                    if invalid >= 3:
+                        return stop_task(context, decider, "customize", None, "严格模式：离开特别指导之后三次没有有效答复")
+                elif hasattr(decider, "record_receipt"):
+                    decider.record_receipt(chosen.get("request_id"), chosen["id"], False, None, "no input")
+                time.sleep(self.STEP_DELAY)
+                continue
             if state == "screen":
                 ProduceCustomizeExternal._overlay_rounds = 0
             if state == "overlay":

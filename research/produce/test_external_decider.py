@@ -367,6 +367,16 @@ class CustomizeLoopTest(unittest.TestCase):
         self.assertTrue(result)
         self.assertEqual((clicks, requests, game["screen"]), ([], [], "stuck_panel"))
 
+    def test_strict_the_exit_is_confirmed_by_the_decider(self):
+        # 严格模式：离开特别指导之后再问一次（候选 done、wait、stop），由决策者答 done 结束；答 stop 时停止任务（--stop-after）
+        result, game, clicks, requests = self.run_customize(["finish", "dialog_confirm", "done"], strict=True)
+        self.assertTrue(result)
+        self.assertEqual(requests[-1][0], ["done", "wait", "stop"])
+        self.assertEqual(clicks, [(646, 979), (504, 1160)])
+        result, game, clicks, requests = self.run_customize(["finish", "dialog_confirm", "stop"], strict=True)
+        self.assertFalse(result)
+        self.assertTrue(STOP["latched"])
+
     def test_strict_a_panel_that_cannot_be_closed_stops_the_task(self):
         # 严格模式（规则决策者）不交还原有流程：关不掉的面板落下停止闩、写停止记录，而不是返回 True 或只返回 False
         result, game, clicks, requests = self.run_customize([], screen="stuck_panel", strict=True)
@@ -941,6 +951,12 @@ class MailboxTest(unittest.TestCase):
         self.assertTrue((self.mailbox / request["frame"]).exists())
         self.assertTrue((self.mailbox / request["extra_frames"]["offer1"]).exists())
         self.assertEqual(self.consumed(), [("skip", "decider")])
+
+    def test_the_rule_answers_toggle_state_reaches_the_handler(self):
+        # 规则决策者的答复给出勾选框此刻应有的状态（ticked）：ask() 交给饮料保留的处理，新截图上已不是这个状态就不切换
+        self.answer_with({"choice": "skip", "reason": "r", "ticked": False, "checks": [{"roi": [0, 0, 1, 1], "text": "x"}], "strict": True})
+        chosen = self.decider.ask("battle", IMAGE, self.candidates)
+        self.assertEqual((chosen["ticked"], chosen["strict"], chosen["checks"][0]["text"]), (False, True, "x"))
 
     def test_unknown_choice_is_rejected(self):
         self.answer_with({"choice": "card_9"})
