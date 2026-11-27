@@ -1,0 +1,442 @@
+"""相谈、特别指导、饮料保留、卡牌编辑画面的读取：画面类别与执行器用到的字段（GHL 的 docs/maagakumasu/NO_LLM.md §4）。
+
+每个读取函数只依赖画面数组与 ocr(array, roi) -> [{"text", "confidence", "box"}]（文字已 NFKC 归一化）：规则决策者与离线检查
+用 OfflineVision（tools/decider/ghl_readings.py 的 texts），测试用替身。只读画面，不推断牌组；读不到的字段为 None，不取默认值。
+
+画面类别：
+- consult：main（相谈主画面）、list（强化、删除的卡牌列表）、service_dialog（スキルカード強化/削除 确认框）、exchange_dialog
+  （交換確認，L5 之前一律取消）、toast（「…しました」提示，或 P 道具、支援的提示）、other_dialog、transition、left；
+- customize：list、list_selected（选中卡牌，上方为其详情与カスタマイズメニュー）、preview（改造预览）、toast、notice（P 道具
+  的触发横幅）、end_dialog（特別指導終了確認）、other_dialog、transition、left；
+- drink_keep：keep（Pドリンク所持上限）、transition、left；
+- deck_edit：list、dialog、transition、left；
+- 以上皆不是：unknown。
+"""
+
+import re
+import unicodedata
+
+import numpy as np
+
+from ghl_readings import P_COUNTER_ROI, P_SPENT_ROI, REFRESH_ROI, SERVICE_ROW_ROI, refresh_badge, service_fields, customize_fields
+from ghl_readings import OPTION_LEFT, option_rois, limit_rois, CUSTOMIZE_COST_ROI, CUSTOMIZE_TITLE_ROI, CUSTOMIZE_MENU_ROI, CUSTOMIZE_FOOTER_ROI
+from ghl_readings import EXCHANGE_DIALOG_ROI, EXCHANGE_P_ROI, exchange_fields, selected_option
+
+CONFIDENCE = 0.6
+# 左上角的画面标签（相談、強化、削除、特別指導）
+LABEL_ROI = [0, 28, 200, 58]
+# 底部按钮带：交換する/終了（相谈）、キャンセル/強化（列表与确认框）、一覧に戻る/実行する（改造预览）、カスタマイズ/終了（特别指导列表）、
+# 残す（饮料保留）；其下 y ≥ 1180 为菜单栏的图标，读到的文字不用
+BOTTOM_ROI = [0, 1040, 720, 140]
+# 底部按钮下方的价格（列表的「強化 100」）与饮料保留的「あと N個選択」
+BOTTOM_LOW_ROI = [0, 1176, 720, 50]
+# 提示条（「…を強化しました」「…をカスタマイズしました」，约 y 970–1000）
+TOAST_ROI = [0, 940, 720, 90]
+# 确认框的标题与提示语（スキルカード強化，约 y 260；「…しますか」，约 y 344）
+DIALOG_ROI = [0, 240, 720, 150]
+# 特别指导结束确认框（标题约 y 919，提示语约 y 1005–1041）
+END_DIALOG_ROI = [0, 900, 720, 160]
+# 列表上方详情面板中卡牌名（相谈列表、卡牌编辑约 y 104；特别指导选中卡牌约 y 176），名称在图标右侧 x ≥ 180
+DETAIL_NAME_ROIS = {"list": [180, 92, 400, 56], "customize": [180, 160, 400, 50]}
+# 强化列表的第二个面板（强化后的卡牌，约 y 406）
+DETAIL_AFTER_ROI = [180, 392, 400, 56]
+# 详情面板为空时的「スキルカードが選択されていません」
+EMPTY_DETAIL_ROI = [100, 210, 520, 50]
+# 特别指导列表的提示语（「カスタマイズするスキルカードを1つ選んでください」，约 y 373）与选中卡牌后的菜单（约 y 458–590）
+CUSTOMIZE_PROMPT_ROI = [40, 355, 640, 50]
+CUSTOMIZE_LIST_MENU_ROI = [30, 445, 660, 150]
+# P 道具的触发横幅（「スキルカードカスタマイズ時、ボーカル上昇+11」，约 y 447–517；相谈「メンタルスキルカード強化時、…」约 y 465–500）
+NOTICE_ROI = [40, 430, 640, 100]
+# 饮料保留：标题（窗口高度随内容而变，底部「残す」固定：标题约 y 93–170）、行文字列（x 150–620）、勾选框列（x 605–655）
+DRINK_TITLE_ROI = [0, 70, 720, 330]
+DRINK_TEXT_ROI = [150, 280, 470, 820]
+DRINK_CHECK_COLUMN = (605, 655)
+DRINK_ROWS_TOP, DRINK_ROWS_BOTTOM = 280, 1100
+
+# 卡牌网格（4 列）：相谈列表与卡牌编辑每格约 117×118、行距 147；特别指导每格约 142×140、行距 160。
+# 第一行的 y 随画面而异（以识别到的卡框为准），列中心固定。
+GRIDS = {
+    "list": {"columns": (140, 287, 433, 580), "cell": (117, 118), "pitch": 147, "area": (640, 1110)},
+    "customize": {"columns": (119, 279, 439, 599), "cell": (142, 140), "pitch": 160, "area": (620, 1000)},
+}
+
+
+def norm(text):
+    return unicodedata.normalize("NFKC", text or "").replace(" ", "").strip()
+
+
+class Frame:
+    """一帧画面与其识别缓存：同一区域只识别一次。"""
+
+    def __init__(self, array, ocr):
+        self.array = array
+        self._ocr = ocr
+        self._cache = {}
+
+    def texts(self, roi, confidence=CONFIDENCE):
+        key = tuple(roi)
+        if key not in self._cache:
+            self._cache[key] = [dict(item, text=norm(item["text"])) for item in self._ocr(self.array, list(roi))]
+        return [item for item in self._cache[key] if item["confidence"] >= confidence]
+
+    def raw(self, roi):
+        self.texts(roi)
+        return self._cache[tuple(roi)]
+
+    def joined(self, roi):
+        return "".join(item["text"] for item in sorted(self.texts(roi), key=lambda item: (item["box"][1] // 20, item["box"][0])))
+
+    def find(self, roi, word):
+        """区域内含 word 的第一条文字（按从上到下、从左到右），没有为 None。"""
+        for item in sorted(self.texts(roi), key=lambda item: (item["box"][1], item["box"][0])):
+            if word in item["text"]:
+                return item
+        return None
+
+
+def first_int(text):
+    match = re.search(r"\d+", text or "")
+    return int(match.group()) if match else None
+
+
+def p_counter(frame):
+    items = frame.texts(P_COUNTER_ROI)
+    for item in sorted(items, key=lambda item: item["box"][0]):
+        value = first_int(item["text"])
+        if value is not None:
+            return value
+    return None
+
+
+def p_spent(frame):
+    for item in frame.texts(P_SPENT_ROI):
+        if item["box"][0] + item["box"][2] / 2 >= 275:
+            continue
+        match = re.fullmatch(r"[-－ー一](\d+)", item["text"])
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def button(frame, word, *, left=None, right=None, roi=BOTTOM_ROI):
+    """底部按钮带中含 word 的文字框，可限定在左半（left）或右半（right）；没有为 None。"""
+    for item in sorted(frame.texts(roi), key=lambda item: item["box"][0]):
+        cx = item["box"][0] + item["box"][2] / 2
+        if word in item["text"] and (left is None or cx < 360) and (right is None or cx >= 360):
+            return list(item["box"])
+    return None
+
+
+def box_center(box):
+    return [int(box[0] + box[2] / 2), int(box[1] + box[3] / 2)]
+
+
+def toast_text(frame):
+    """提示条的文字（「…を強化しました」等），没有为 None。"""
+    item = frame.find(TOAST_ROI, "しました")
+    return item["text"] if item else None
+
+
+def toast_fields(text):
+    """提示条 → (动词, 卡牌名)：「魅惑の視線を強化しました」→ ("強化", "魅惑の視線")。"""
+    match = re.match(r"(.+?)を(強化|削除|カスタマイズ|交換|獲得)しました", text or "")
+    return (match.group(2), match.group(1)) if match else (None, None)
+
+
+# ------------------------------------------------------------------ 卡牌网格
+
+
+def card_frames(array, grid, top=None, bottom=None):
+    """
+    网格中卡框所在的行：按列中心处的竖直亮度剖面找卡框上缘（卡框外缘为深色描边）。返回各行中心的 y（从上到下）；
+    找不到时为空。只用于定位行，不读卡牌。
+    """
+    spec = GRIDS[grid]
+    y0, y1 = spec["area"] if top is None else (top, bottom)
+    width, height = spec["cell"]
+    rows = []
+    # 每列取中心两侧各 20 像素的竖条，卡框内部颜色丰富、行间为背景：按行间的低方差段分行
+    strips = []
+    for cx in spec["columns"]:
+        strip = array[y0:y1, max(0, cx - width // 2 + 6) : cx + width // 2 - 6].astype(float)
+        strips.append(strip.std(axis=(1, 2)) if strip.size else np.zeros(y1 - y0))
+    profile = np.max(np.stack(strips), axis=0) if strips else np.zeros(y1 - y0)
+    busy = profile > 18
+    start = None
+    for offset, value in enumerate(list(busy) + [False]):
+        if value and start is None:
+            start = offset
+        elif not value and start is not None:
+            if offset - start >= height * 0.55:
+                rows.append(y0 + (start + offset) // 2)
+            start = None
+    return rows
+
+
+def grid_cell(grid, row_y, column):
+    """网格中一格的中心 (x, y)。"""
+    return [GRIDS[grid]["columns"][column], int(row_y)]
+
+
+# ------------------------------------------------------------------ 相谈
+
+
+def story_or_popup(frame):
+    """
+    相谈与特别指导之外、访问中途或开头常见的画面：剧情对话（底部有 SKIP、AUTO、ログ）为 "story"；获得物品的弹窗
+    （「…を獲得」或 P 道具名与效果的面板，无其他按钮）为 "popup"；否则 None。
+    """
+    bottom = frame.joined([0, 1150, 720, 90])
+    if "SKIP" in bottom.upper() or "AUTO" in bottom.upper():
+        return "story"
+    middle = frame.joined([60, 760, 600, 340])
+    if "獲得" in middle or "ターン" in middle and not frame.texts(BOTTOM_ROI):
+        return "popup"
+    return None
+
+
+def read_consult(frame):
+    """相谈画面：类别与字段。确认框先认（会盖住左上角的标签），再认提示条与按钮，最后按标签。"""
+    label = frame.joined(LABEL_ROI)
+    out = {"screen": "unknown", "label": label, "p": p_counter(frame), "spent": p_spent(frame)}
+    dialog = frame.joined(DIALOG_ROI)
+    if "スキルカード強化" in dialog or "スキルカード削除" in dialog or ("しますか" in dialog and ("強化" in dialog or "削除" in dialog)):
+        service = "upgrade" if "強化" in dialog else "remove"
+        fields = exchange_fields(frame.texts(EXCHANGE_DIALOG_ROI), frame.texts(EXCHANGE_P_ROI))
+        out.update(
+            screen="service_dialog",
+            service=service,
+            dialog=fields and {"action": fields["action"], "name": fields["name"]["text"] if fields["name"] else None, "before": fields["before"], "after": fields["after"]},
+            confirm=button(frame, "強化" if service == "upgrade" else "削除", right=True),
+            cancel=button(frame, "キャンセル", left=True),
+        )
+        return out
+    if "交換しますか" in dialog or "交換確認" in dialog or frame.find(EXCHANGE_DIALOG_ROI, "交換確認"):
+        out.update(screen="exchange_dialog", cancel=button(frame, "キャンセル", left=True))
+        return out
+    toast = toast_text(frame)
+    if toast:
+        out.update(screen="toast", toast=toast)
+        return out
+    if "強化" in label or "削除" in label:
+        service = "upgrade" if "強化" in label else "remove"
+        out["service"] = service
+        action = button(frame, "強化" if service == "upgrade" else "削除", right=True)
+        cancel = button(frame, "キャンセル", left=True)
+        if action or cancel:
+            price = None
+            for item in frame.texts(BOTTOM_LOW_ROI):
+                if item["box"][0] + item["box"][2] / 2 >= 360 and price is None:
+                    price = first_int(item["text"])
+            empty = frame.find(EMPTY_DETAIL_ROI, "選択されていません") is not None
+            name = None if empty else (frame.texts(DETAIL_NAME_ROIS["list"]) or [None])[0]
+            after = None if empty or service != "upgrade" else (frame.texts(DETAIL_AFTER_ROI) or [None])[0]
+            out.update(
+                screen="list",
+                action=action,
+                action_price=price,
+                cancel=cancel,
+                selected=None if empty else (name["text"] if name else None),
+                selected_after=after["text"] if after else None,
+                rows=card_frames(frame.array, "list"),
+            )
+            return out
+        out["screen"] = "transition"
+        return out
+    exit_box = button(frame, "終了", right=True)
+    exchange = button(frame, "交換する")
+    if exit_box or exchange:
+        # 相谈主画面（左上角的标签可能被任务横幅盖住：此时 P 点数读不到，执行器等它离开）
+        row, refresh, spent = (frame.texts(roi) for roi in (SERVICE_ROW_ROI, REFRESH_ROI, P_SPENT_ROI))
+        fields = service_fields(row, refresh, spent, refresh_badge(frame.array))
+        out.update(screen="main", exit=exit_box, exchange=exchange, notice=("時、" in frame.joined(NOTICE_ROI)) or None, banner=("相談" not in label) or None)
+        out.update({key: fields[key] for key in ("upgrade", "remove", "refreshes")})
+        out["refresh"] = refresh_button(frame)
+        return out
+    if button(frame, "キャンセル", left=True):
+        out.update(screen="other_dialog", cancel=button(frame, "キャンセル", left=True))
+        return out
+    other = story_or_popup(frame)
+    if other:
+        out["screen"] = other
+        return out
+    if "まで" in label or "週" in label:
+        out["screen"] = "left"
+        return out
+    out["screen"] = "transition" if not label or "相談" in label else "unknown"
+    return out
+
+
+def refresh_button(frame):
+    """「リフレッシュ」按钮（左下，「あと N回」之下）；没有为 None。"""
+    item = frame.find([0, 1020, 260, 100], "リフレッシュ")
+    return list(item["box"]) if item else None
+
+
+# ------------------------------------------------------------------ 特别指导
+
+
+def read_customize(frame):
+    """特别指导画面：类别与字段。"""
+    label = frame.joined(LABEL_ROI)
+    out = {"screen": "unknown", "label": label, "p": p_counter(frame), "spent": p_spent(frame)}
+    end = frame.joined(END_DIALOG_ROI)
+    if "終了確認" in end or "よろしいですか" in end:
+        out.update(screen="end_dialog", confirm=button(frame, "終了", right=True), cancel=button(frame, "キャンセル", left=True))
+        return out
+    toast = toast_text(frame)
+    if toast and "カスタマイズしました" in toast:
+        out.update(screen="toast", toast=toast)
+        return out
+    notice = "時、" in frame.joined(NOTICE_ROI)
+    if button(frame, "実行") or button(frame, "一覧"):
+        slots = [tuple(frame.texts(roi) for roi in option_rois(slot)) for slot in range(len(OPTION_LEFT))]
+        limits = [tuple(frame.texts(roi) for roi in limit_rois(slot)) for slot in range(len(OPTION_LEFT))]
+        fields = customize_fields(
+            frame.texts(P_COUNTER_ROI), frame.texts(CUSTOMIZE_COST_ROI), frame.texts(CUSTOMIZE_TITLE_ROI), frame.texts(CUSTOMIZE_MENU_ROI),
+            slots, limits, frame.texts(CUSTOMIZE_FOOTER_ROI),
+        )
+        title = fields.pop("title", None)
+        out.update(
+            screen="preview",
+            notice=notice or None,
+            card=title["text"] if title else None,
+            options=fields.get("options"),
+            cost=fields.get("cost"),
+            total_left=fields.get("total_left"),
+            cards_left=fields.get("cards_left"),
+            selected=selected_option(frame.array),
+            execute=button(frame, "実行", right=True),
+            back=button(frame, "一覧", left=True),
+        )
+        return out
+    if button(frame, "カスタマイズ") or button(frame, "終了", right=True):
+        cards_left = None
+        footer = frame.joined([100, 990, 520, 40])
+        match = re.search(r"あと(\d+)枚", footer)
+        if match:
+            cards_left = int(match.group(1))
+        menu = frame.texts(CUSTOMIZE_LIST_MENU_ROI)
+        if any("カスタマイズメニュー" in item["text"] for item in menu):
+            name = (frame.texts(DETAIL_NAME_ROIS["customize"]) or [None])[0]
+            out.update(screen="list_selected", card=name["text"] if name else None, menu=list_menu(menu))
+        elif frame.find(CUSTOMIZE_PROMPT_ROI, "選んでください"):
+            out["screen"] = "list"
+        else:
+            out["screen"] = "transition"
+            return out
+        out.update(notice=notice or None, cards_left=cards_left, exit=button(frame, "終了", right=True), customize=button(frame, "カスタマイズ"))
+        out["rows"] = card_frames(frame.array, "customize")
+        return out
+    if button(frame, "キャンセル", left=True):
+        out.update(screen="other_dialog", cancel=button(frame, "キャンセル", left=True))
+        return out
+    other = story_or_popup(frame)
+    if other:
+        out["screen"] = other
+        return out
+    if "まで" in label or "週" in label:
+        out["screen"] = "left"
+        return out
+    out["screen"] = "transition" if "特別指導" in label or not label else "unknown"
+    return out
+
+
+def list_menu(items):
+    """特别指导列表画面选中卡牌后的菜单：选项名与价格（价格在名称下方）。"""
+    labels = [item for item in items if not item["text"].isdigit() and "カスタマイズメニュー" not in item["text"]]
+    prices = [item for item in items if item["text"].isdigit()]
+    options = []
+    for item in sorted(labels, key=lambda item: item["box"][0]):
+        cx = item["box"][0] + item["box"][2] / 2
+        price = next((int(p["text"]) for p in prices if abs(p["box"][0] + p["box"][2] / 2 - cx) < 120 and p["box"][1] > item["box"][1]), None)
+        options.append({"label": item["text"].replace("夕", "タ"), "price": price, "box": list(item["box"])})
+    return options
+
+
+# ------------------------------------------------------------------ 饮料保留
+
+
+def check_boxes(array):
+    """
+    勾选框列（x 605–655）中的勾选框：按色比找方块，返回 [(中心 y, 是否勾选)]（从上到下）。橙色为勾选，灰色为未勾选。
+    """
+    x0, x1 = DRINK_CHECK_COLUMN
+    region = array[DRINK_ROWS_TOP:DRINK_ROWS_BOTTOM, x0:x1].astype(int)
+    blue, green, red = region[..., 0], region[..., 1], region[..., 2]
+    orange = (red > 200) & (green > 90) & (green < 190) & (blue < 90)
+    grey = (abs(red - green) < 14) & (abs(green - blue) < 14) & (red > 150) & (red < 215)
+    boxes = []
+    for mask, ticked in ((orange, True), (grey, False)):
+        rows = mask.sum(axis=1) >= 12
+        start = None
+        for offset, value in enumerate(list(rows) + [False]):
+            if value and start is None:
+                start = offset
+            elif not value and start is not None:
+                if 18 <= offset - start <= 48:
+                    boxes.append((DRINK_ROWS_TOP + (start + offset) // 2, ticked))
+                start = None
+    return sorted(boxes)
+
+
+def read_drink_keep(frame):
+    """饮料保留画面：各行（区段、勾选、文字、勾选框坐标）、「残す」按钮与「あと N個選択」。"""
+    title = frame.joined(DRINK_TITLE_ROI)
+    if "所持上限" not in title:
+        return {"screen": "left" if not title else "unknown", "title": title}
+    items = frame.texts(DRINK_TEXT_ROI)
+    headers = {key: next((item["box"][1] for item in items if word in item["text"]), None) for key, word in (("received", "受け取った"), ("held", "手持ち"))}
+    boxes = check_boxes(frame.array)
+    rows = []
+    for index, (y, ticked) in enumerate(boxes):
+        top = (boxes[index - 1][0] + y) / 2 if index else DRINK_ROWS_TOP
+        bottom = (boxes[index + 1][0] + y) / 2 if index + 1 < len(boxes) else DRINK_ROWS_BOTTOM
+        lines = [item for item in items if top <= item["box"][1] + item["box"][3] / 2 < bottom and "ドリンク" not in item["text"]]
+        section = "held" if headers["held"] is not None and y > headers["held"] else "received" if headers["received"] is not None else None
+        rows.append({
+            "section": section,
+            "ticked": ticked,
+            "text": "".join(item["text"] for item in sorted(lines, key=lambda item: (item["box"][1] // 15, item["box"][0]))),
+            "box": [DRINK_CHECK_COLUMN[0], int(y) - 20, DRINK_CHECK_COLUMN[1] - DRINK_CHECK_COLUMN[0], 40],
+        })
+    left = re.search(r"あと(\d+)個", frame.joined(BOTTOM_LOW_ROI))
+    return {
+        "screen": "keep",
+        "rows": rows,
+        "keep": button(frame, "残す"),
+        "discard": button(frame, "捨てる"),
+        "left": int(left.group(1)) if left else None,
+        "headers": headers,
+    }
+
+
+# ------------------------------------------------------------------ 卡牌编辑
+
+
+def read_deck_edit(frame):
+    """卡牌编辑（事件或效果选卡强化、删除等）：画面标签、详情面板的卡牌名与动作按钮。"""
+    label = frame.joined(LABEL_ROI)
+    out = {"screen": "unknown", "label": label}
+    kind = next((key for key, word in (("strengthen", "強化"), ("delete", "削除"), ("copy", "コピー"), ("exchange", "変換")) if word in label), None)
+    if kind is None:
+        out["screen"] = "transition" if not label else "left"
+        return out
+    out["type"] = kind
+    dialog = frame.joined(DIALOG_ROI)
+    if "しますか" in dialog:
+        out.update(screen="dialog", confirm=button(frame, label[-2:], right=True), cancel=button(frame, "キャンセル", left=True))
+        return out
+    empty = frame.find(EMPTY_DETAIL_ROI, "選択されていません") is not None
+    name = None if empty else (frame.texts(DETAIL_NAME_ROIS["list"]) or [None])[0]
+    action = button(frame, label[-2:]) or button(frame, {"strengthen": "強化", "delete": "削除", "copy": "コピー", "exchange": "変換"}[kind])
+    out.update(screen="list", selected=None if empty else (name["text"] if name else None), action=action, rows=card_frames(frame.array, "list", 640, 1120))
+    return out
+
+
+READERS = {"consult": read_consult, "customize": read_customize, "drink_keep": read_drink_keep, "deck_edit": read_deck_edit}
+
+
+def read_visit(kind, array, ocr):
+    """按请求种类读取画面；返回字段字典（含 screen）。"""
+    return READERS[kind](Frame(array, ocr))

@@ -29,6 +29,10 @@ GHL 的等待从请求提出时算起，模型调用不超过 Agent 剩余的等
 相谈（商店）与特别指导是逐步点击的交互画面，GHL 不逐步作答：实况桥在每次访问的第一步按其规则写下计划
 （ghl/plans.jsonl，按 session_key），本决策者把计划附在这次访问各步的提示中，模型只负责执行（第一步等计划至多
 --ghl-wait 秒）。GHL 不作计划（状态不可靠等）时照常由模型决定。
+
+--no-llm（GHL 的 docs/maagakumasu/NO_LLM.md）：不问任何模型，claude 不被调用（调用处直接报错）。相谈、特别指导、饮料保留与
+卡牌编辑由规则决策者（rule_decider.py）读截图、按脚本作答（source 为 rule）；其余请求取 GHL 的选择，决策模型没有答复时取
+GHL 参照策略（战斗 B4、其余 B1v2）在同一行的选择，GHL 没有这一行时回答原有逻辑的选择（fallback）。隐含 --ghl。
 """
 
 import os
@@ -71,6 +75,9 @@ ANSWER_SCHEMA = {
     "required": ["choice", "reason"],
 }
 
+
+# --no-llm 时由规则决策者（rule_decider.py）回答的请求种类。
+RULE_KINDS = ("consult", "customize", "drink_keep", "deck_edit")
 
 # 奖励的再抽選与カード除去的候选 id：只采用 GHL 的 override。
 OFFER_CHANGE = re.compile(r"reroll|remove_\d+")
@@ -255,6 +262,7 @@ class Decider:
         except (OSError, ValueError):
             self.notes = []
         self.reader = None
+        self.rule = None
         self.ghl_scope = set(args.ghl_scope.split(",")) if getattr(args, "ghl", False) else set()
         self.system_prompt = (Path(__file__).with_name("system_prompt.md")).read_text(encoding="utf-8")
         for extra in args.extra_prompt or []:
@@ -432,6 +440,8 @@ class Decider:
         return bool(session) and session["turns"] < self.args.session_turns
 
     def call_model(self, key: str, prompt: str, timeout: float) -> dict:
+        if getattr(self.args, "no_llm", False):
+            raise RuntimeError("--no-llm: no model may be asked")
         session = self.sessions.get(key)
         command = ["claude", "-p", prompt, "--model", self.args.model, "--output-format", "json", "--json-schema", json.dumps(ANSWER_SCHEMA)]
         command += ["--tools", "Read", "--strict-mcp-config", "--setting-sources", ""]
@@ -510,6 +520,26 @@ class Decider:
                 return None, f"no GHL answer within {self.ghl_wait_for(request['kind']):.0f} s of the request"
             time.sleep(0.2)
 
+    def ghl_reference(self, request: dict):
+        """--no-llm：决策模型没有答复时，GHL 参照策略在同一行的选择（不再等待）；没有时为 None。"""
+        answer = read_ghl_answers(self.mailbox / "ghl" / "answers.jsonl").get(request["id"])
+        if not answer:
+            return None
+        chosen, _ = ghl_choice(answer, request, self.ghl_scope, "reference", self.args.ghl_lesson_drinks)
+        return chosen
+
+    def rule_decider(self):
+        """--no-llm 的规则决策者（首次使用时加载识别资源）。"""
+        if self.rule is None:
+            from rule_decider import RuleDecider
+            from produce.analysis import OfflineVision, normalized_image
+            from utils.image_io import read_image
+            from ghl_readings import texts
+
+            vision = OfflineVision(ROOT / "assets" / "resource" / "base", self.mailbox / "vision_log")
+            self.rule = RuleDecider(self.mailbox, lambda array, roi: texts(vision, array, roi), lambda path: normalized_image(read_image(path)))
+        return self.rule
+
     def ghl_wait_for(self, kind: str) -> float:
         """等 GHL 的秒数：周与职业课画面为 --ghl-wait-week（未给时同 --ghl-wait），其余为 --ghl-wait。"""
         if kind in ("week", "class_option") and self.args.ghl_wait_week is not None:
@@ -528,6 +558,14 @@ class Decider:
         deadline = created + self.agent_timeout - AGENT_MARGIN_S
         reading = {}
         ghl_note = ""
+        if getattr(self.args, "no_llm", False) and request["kind"] in RULE_KINDS:
+            started = time.time()
+            answer = self.rule_decider().answer(request)
+            response = {"id": request["id"], **answer, "source": "rule", "meta": {"seconds": round(time.time() - started, 1)}}
+            if response["choice"] not in ids:
+                response = {"id": request["id"], "choice": request.get("fallback"), "reason": f"rule answer {answer['choice']!r} is not a candidate", "source": "fallback"}
+            self.finish(path, request, {}, "", response)
+            return
         if self.args.ghl:
             started = time.time()
             answer, why = self.ghl_answer(request, min(created + self.ghl_wait_for(request["kind"]), deadline))
@@ -537,6 +575,14 @@ class Decider:
                 self.finish(path, request, {}, "", response)
                 return
             ghl_note = why
+            if getattr(self.args, "no_llm", False):
+                chosen = self.ghl_reference(request)
+                if chosen:
+                    response = {"id": request["id"], "choice": chosen["choice"], "reason": chosen["reason"], "source": "ghl", "ghl": f"reference; {why}"}
+                else:
+                    response = {"id": request["id"], "choice": request.get("fallback"), "reason": f"no LLM; {why}", "source": "fallback"}
+                self.finish(path, request, {}, "", response)
+                return
             if self.args.ghl_only:
                 response = {"id": request["id"], "choice": request.get("fallback"), "reason": f"GHL only; {why}", "source": "fallback"}
                 self.finish(path, request, {}, "", response)
@@ -643,7 +689,13 @@ def parse_args(argv=None):
     parser.add_argument("--ghl-wait-week", type=float, default=None, help="周与职业课画面等 GHL 的秒数（默认同 --ghl-wait）")
     parser.add_argument("--ghl-lesson-drinks", action="store_true", help="允许课程中采用 GHL 选的饮料")
     parser.add_argument("--ghl-only", action="store_true", help="不问 LLM：GHL 不答的请求回答 fallback（联调用）")
+    parser.add_argument(
+        "--no-llm", action="store_true",
+        help="不问任何模型：相谈、特别指导、饮料保留、卡牌编辑由规则决策者作答，其余取 GHL、再取其参照策略、再取原有逻辑（隐含 --ghl）",
+    )
     args = parser.parse_args(argv)
+    if args.no_llm:
+        args.ghl = True
     unknown = set(args.ghl_scope.split(",")) - set(GHL_SCOPES)
     if unknown:
         parser.error(f"unknown --ghl-scope: {', '.join(sorted(unknown))}")
