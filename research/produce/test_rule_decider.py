@@ -167,11 +167,11 @@ class DrinkKeepTest(unittest.TestCase):
     def test_ghl_answer_is_applied_row_by_row_then_keep(self):
         d = Driver(self)
         self.answer_row(d)
-        # 保留价值最高的三瓶：咖啡（收到的）换下红茶
+        # 保留价值最高的三瓶：咖啡（收到的）换下红茶。先取消红茶的勾选，再勾选咖啡（游戏在あと0個时多半不接受第四个勾选）
         first = d.step("drink_keep", self.reading([False, True, True, True], left=0), DRINK)
-        self.assertEqual(first["choice"], "toggle_0")
-        second = d.step("drink_keep", self.reading([True, True, True, True], left=None), DRINK)
-        self.assertEqual(second["choice"], "toggle_1")
+        self.assertEqual((first["choice"], first["reason"]), ("toggle_1", "untick 好印象+3"))
+        second = d.step("drink_keep", self.reading([False, False, True, True], left=1), DRINK)
+        self.assertEqual((second["choice"], second["reason"]), ("toggle_0", "tick やる気+3"))
         third = d.step("drink_keep", self.reading([True, False, True, True], left=0), DRINK)
         self.assertEqual((third["choice"], third["expect"]), ("keep", "残す"))
         self.assertEqual(d.step("drink_keep", {"screen": "left"}, DRINK)["choice"], "done")
@@ -182,7 +182,7 @@ class DrinkKeepTest(unittest.TestCase):
         d = Driver(self)
         self.answer_row(d, policy="B1v2", values={"ホットコーヒー": 0, "ルイボスティー": 0, "初星ホエイプロテイン": 1, "ブーストエキス": 1})
         first = d.step("drink_keep", self.reading([False, True, True, True], left=0), DRINK)
-        self.assertEqual(first["choice"], "toggle_0")
+        self.assertEqual(first["choice"], "toggle_1")
         self.assertIn("keep ホットコーヒー, 初星ホエイプロテイン, ブーストエキス", d.decider.visit.drinks["why"])
         # 同一种饮料的几瓶：按 B1v2 该留几瓶就留几瓶，先留已勾选的那瓶（不多点）
         d = Driver(self)
@@ -191,6 +191,7 @@ class DrinkKeepTest(unittest.TestCase):
 
     def test_without_an_answer_only_complete_initial_ticks_are_kept(self):
         d = Driver(self)
+        d.decider.ghl_wait = rule_decider.GHL_WAIT
         self.assertEqual(d.step("drink_keep", self.reading([False, True, True, True]), DRINK)["choice"], "wait")
         d.now += rule_decider.GHL_WAIT
         self.assertEqual(d.step("drink_keep", self.reading([False, True, True, True]), DRINK)["choice"], "keep")
@@ -246,8 +247,31 @@ class DrinkKeepTest(unittest.TestCase):
         # 只有「残す」能关掉窗口：没有发出「残す」就读到已离开（读错或意外），停下等人
         d = Driver(self)
         self.answer_row(d)
-        self.assertEqual(d.step("drink_keep", self.reading([False, True, True, True], left=0), DRINK)["choice"], "toggle_0")
+        self.assertEqual(d.step("drink_keep", self.reading([False, True, True, True], left=0), DRINK)["choice"], "toggle_1")
         self.assertEqual(d.step("drink_keep", {"screen": "left"}, DRINK)["choice"], "stop")
+
+    def test_the_supervised_drink_keep_stops_without_an_answer_rather_than_keep_the_games_ticks(self):
+        # STOP_AFTER=drink_keep（受监督的饮料保留）：等满 --ghl-wait 仍没有 GHL 的答复时停下，不按游戏的默认勾选保留
+        d = Driver(self)
+        d.decider.stop_after, d.decider.ghl_wait = "drink_keep", 60.0
+        self.assertEqual(d.step("drink_keep", self.reading([False, True, True, True]), DRINK)["choice"], "wait")
+        d.now += 60
+        answer = d.step("drink_keep", self.reading([False, True, True, True]), DRINK)
+        self.assertEqual(answer["choice"], "stop")
+        self.assertIn("supervised", answer["reason"])
+
+    def test_a_later_answer_naming_a_row_otherwise_stops_before_keep(self):
+        # 目标按第一帧的答复定下；之后某帧 GHL 的答复把某行认成别的饮料（或两种读取不一致）：按「残す」之前停下
+        for later in ({"names": ["初星水"] + self.names[1:]}, {"names": [None] * 4, "conflicts": [0], "skip": "not identified: row 0"}):
+            d = Driver(self)
+            self.answer_row(d)
+            self.assertEqual(d.step("drink_keep", self.reading([False, True, True, True], left=0), DRINK)["choice"], "toggle_1")
+            self.assertEqual(d.step("drink_keep", self.reading([False, False, True, True], left=1), DRINK)["choice"], "toggle_0")
+            with (d.mailbox / "ghl" / "answers.jsonl").open("a", encoding="utf-8") as out:
+                out.write(json.dumps({"id": "r002", "task": "ghl/drink-keep", "values": self.values, "capacity": 3, **later}, ensure_ascii=False) + "\n")
+            answer = d.step("drink_keep", self.reading([True, False, True, True], left=0), DRINK)
+            self.assertEqual(answer["choice"], "stop")
+            self.assertIn("before 残す", answer["reason"])
 
     def test_an_answer_that_does_not_cover_the_rows_stops(self):
         d = Driver(self)
@@ -689,7 +713,8 @@ class ReviewFixesTest(unittest.TestCase):
         (d.mailbox / "ghl" / "answers.jsonl").write_text(json.dumps(answer, ensure_ascii=False) + "\n", encoding="utf-8")
         aligned = [dict(c, box=[608, 300 + 150 * i, 44, 44]) if c["id"].startswith("toggle_") else c for i, c in enumerate(DRINK)]
         a = d.step("drink_keep", reading, aligned)
-        self.assertEqual((a["choice"], a["ticked"]), ("toggle_0", False))
+        # 先取消勾选：红茶那一行（第二行）的勾选框
+        self.assertEqual((a["choice"], a["ticked"]), ("toggle_1", True))
 
     def test_a_deck_edit_dialog_with_a_p_line_is_cancelled(self):
         d = Driver(self)
@@ -753,5 +778,5 @@ class HiroDrinkKeepTest(unittest.TestCase):
         reading = {"screen": "keep", "rows": rows, "keep": [351, 1143, 58, 33], "left": 0, "cut": False}
         candidates = list(reversed(self.candidates(rows)))  # 候选的顺序与行的顺序无关：按高度对应
         a = d.step("drink_keep", reading, candidates)
-        # 收到的 リカバリドリンク 价值最高：先勾选它（候选 toggle_0 在它的高度）
-        self.assertEqual((a["choice"], a["ticked"]), ("toggle_0", False))
+        # 收到的 リカバリドリンク 价值最高，厳選初星ティー 最低：先取消 厳選初星ティー 的勾选（候选 toggle_2 在它的高度）
+        self.assertEqual((a["choice"], a["ticked"]), ("toggle_2", True))

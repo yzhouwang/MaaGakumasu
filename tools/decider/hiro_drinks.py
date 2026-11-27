@@ -106,6 +106,26 @@ class HiroDrinks:
         if not ready or json.loads(ready).get("ready") is not True:
             raise RuntimeError(f"Hiro 的 sidecar 没有就绪：{ready!r}")
 
+    def warm(self):
+        """
+        在后台先启动 sidecar（加载 Hiro 的模型与主数据要时间），第一次饮料保留不必等它（审查 P1，GHL 的 NO_LLM.md §21）。
+        启动失败只记一行，之后的 read 照常按需重启。
+        """
+
+        def run():
+            with self.lock:
+                if self.process is not None and self.process.poll() is None:
+                    return
+                try:
+                    self.start()
+                    print("Hiro 的 sidecar 已预先启动", file=sys.stderr, flush=True)
+                except Exception as exc:  # noqa: BLE001
+                    self.failed = f"{type(exc).__name__}: {exc}"
+                    print(f"Hiro 的 sidecar 预先启动失败（第一次读取时再试）：{self.failed}", file=sys.stderr, flush=True)
+                    self.close()
+
+        threading.Thread(target=run, daemon=True).start()
+
     def read(self, frame):
         with self.lock:
             try:

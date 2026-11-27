@@ -467,12 +467,17 @@ class RuleDecider:
             if row.get("ticked") is not None:
                 # 贴底的行可能没有可见的勾选框（Hiro 读到的行）：不覆盖别的画面上读到的勾选
                 st["ticks"][offset + index] = row["ticked"]
+        st.setdefault("seen", []).append([request["id"], offset, len(rows)])
         # 2. 目标：GHL 的答复（各行饮料名与各饮料的价值），保留价值最高的 capacity 瓶
         if st["target"] is None:
             target, why = (None, f"--stop-after {self.stop_after}: L0 only") if self.l0_only("drink_keep") else self.drink_target(visit, st)
             if target is None and why == "wait":
-                if self.clock() - (visit.started or self.clock()) < GHL_WAIT:
+                # 等 Decider 的 --ghl-wait（--no-llm 时 60 秒），从访问的第一个请求算起（含 Hiro sidecar 的启动、滚动后第二个读取的答复）
+                if self.clock() - (visit.started or self.clock()) < self.ghl_wait:
                     return wait("waiting for GHL's drink-keep answer")
+                if self.stop_after == "drink_keep":
+                    # 受监督的饮料保留：要看的是 GHL 的答复；没有答复就停下等人，不按游戏的默认勾选保留（审查 P1，NO_LLM.md §21）
+                    return stop("drink keep: no GHL answer in time on the supervised visit; stopped for a person")
                 why = "no GHL answer in time"
             st["target"], st["why"] = target, why
         target = st["target"]
@@ -488,30 +493,58 @@ class RuleDecider:
                 visit.exit = "requested"
                 return {"choice": "keep", "reason": f"L0 rule ({st['why']}): keep the drinks the game ticks", "expect": "残す", "checks": title, "_exit": True}
             return stop(f"drink keep: {st['why']}, and the game's initial ticks are not complete")
-        # 3. 逐个切换画面上的勾选框（读回后再切下一个）；画面外的行、勾选框不可见的行需要时滚动过去
+        # 3. 逐个切换画面上的勾选框（读回后再切下一个）；画面外的行、勾选框不可见的行需要时滚动过去。先取消勾选、再勾选：
+        #    游戏在「あと0個」时多半不接受第四个勾选（存档里 Claude 都是先取消；审查 P1，NO_LLM.md §21）
         boxed = [index for index, row in enumerate(rows) if row.get("box") is not None and row.get("ticked") is not None]
-        for index in boxed:
-            row = rows[index]
-            if row["ticked"] != target[offset + index]:
-                candidate = toggle_for(request, row, boxed.index(index))
-                if candidate is None or candidate not in ids:
-                    # Agent 与读取各自找勾选框：同一高度没有唯一的候选就不切换（NO_LLM.md §15、§18）
-                    return stop(f"drink keep: no check box offered at the height of row {index + 1}")
-                label = row.get("name") or row["text"][:24]
-                return {"choice": candidate, "reason": f"{'tick' if target[offset + index] else 'untick'} {label}", "checks": title, "ticked": row["ticked"]}
         reachable = {offset + index for index in boxed}
-        hidden = [m for m in range(len(merged)) if m not in reachable and st["ticks"][m] != target[m]]
-        if hidden:
-            m = hidden[0]
-            # 画面上方之外向上滚；画面下方之外，或在画面下部而勾选框不可见（贴底的行）向下滚
-            down = m >= offset + len(rows) or (offset <= m < offset + len(rows) and (rows[m - offset].get("y") or 1280) > 640)
-            return {"choice": "scroll_down" if down else "scroll_up", "reason": "a row to change is off screen or its check box is not visible", "checks": title}
+        for want in (False, True):
+            for index in boxed:
+                row = rows[index]
+                if row["ticked"] != target[offset + index] and target[offset + index] == want:
+                    candidate = toggle_for(request, row, boxed.index(index))
+                    if candidate is None or candidate not in ids:
+                        # Agent 与读取各自找勾选框：同一高度没有唯一的候选就不切换（NO_LLM.md §15、§18）
+                        return stop(f"drink keep: no check box offered at the height of row {index + 1}")
+                    label = row.get("name") or row["text"][:24]
+                    return {"choice": candidate, "reason": f"{'tick' if want else 'untick'} {label}", "checks": title, "ticked": row["ticked"]}
+            hidden = [m for m in range(len(merged)) if m not in reachable and st["ticks"][m] != target[m] and target[m] == want]
+            if hidden:
+                m = hidden[0]
+                # 画面上方之外向上滚；画面下方之外，或在画面下部而勾选框不可见（贴底的行）向下滚
+                down = m >= offset + len(rows) or (offset <= m < offset + len(rows) and (rows[m - offset].get("y") or 1280) > 640)
+                return {"choice": "scroll_down" if down else "scroll_up", "reason": "a row to change is off screen or its check box is not visible", "checks": title}
         if reading.get("left") != 0:
             return wait(f"the boxes match GHL's answer, but 「あと N個選択」 reads {reading.get('left')}")
         if "keep" not in ids:
             return wait("残す is not read")
+        contradiction = self.drink_contradiction(st, rows, offset)
+        if contradiction:
+            return stop(f"drink keep: {contradiction}; stopped before 残す for a person")
         visit.exit = "requested"
         return {"choice": "keep", "reason": f"keep: {st['why']}", "expect": "残す", "checks": title, "_exit": True}
+
+    def drink_contradiction(self, st, rows, offset):
+        """
+        按「残す」之前：目标按最初一两次读取的饮料名定下；之后各帧的读取（此刻画面上 Hiro 给的名字）与 GHL 已到的答复（各行
+        饮料名、两种读取不一致的行）若与之矛盾，返回原因（审查 P1，NO_LLM.md §21）。某帧某行没有读出名字不算矛盾。
+        """
+        names = st.get("names")
+        if not names:
+            return None
+        key = lambda name: unicodedata.normalize("NFKC", str(name)).replace(" ", "").replace("\u3000", "")
+        for index, row in enumerate(rows):
+            if row.get("name") and key(row["name"]) != names[offset + index]:
+                return f"row {offset + index + 1} now reads {row['name']}, the target was made for {names[offset + index]}"
+        answers = self.ghl_answers("ghl/drink-keep")
+        for request_id, start, count in st.get("seen", []):
+            answer = answers.get(request_id)
+            if not answer:
+                continue
+            if answer.get("conflicts"):
+                return f"GHL's answer to {request_id} has rows the two readers name differently ({answer['conflicts']})"
+            for index, name in enumerate((answer.get("names") or [])[:count]):
+                if name and start + index < len(names) and key(name) != names[start + index]:
+                    return f"GHL's answer to {request_id} names row {start + index + 1} {name}, the target was made for {names[start + index]}"
 
     def drink_target(self, visit, st):
         """
@@ -561,6 +594,7 @@ class RuleDecider:
             for index, row in enumerate(view["rows"]):
                 if row.get("ticked") is not None:
                     ticked.setdefault(offset + index, bool(row.get("ticked")))
+        st["names"] = names
         order = sorted(range(len(merged)), key=lambda index: (-values[names[index]], 0 if ticked.get(index) else 1, index))
         keep = set(order[:capacity])
         if policy == "B1v2":

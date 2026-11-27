@@ -564,6 +564,8 @@ class Decider:
             self.rule = RuleDecider(
                 self.mailbox, lambda array, roi: texts(vision, array, roi), lambda path: normalized_image(read_image(path)), stop_after=self.args.stop_after
             )
+            # 等 GHL 的访问计划与饮料保留答复：本 Decider 的 --ghl-wait（--no-llm 时 60 秒；NO_LLM.md §5.4、§21）
+            self.rule.ghl_wait = self.args.ghl_wait
         return self.rule
 
     def ghl_wait_for(self, kind: str) -> float:
@@ -701,6 +703,13 @@ class Decider:
             # 严格模式在 Agent 的第一个输入之前就成立：Agent 读到 mode.json 即不再执行原有的 fallback（NO_LLM.md §11）
             mode = {"protocol": "no-llm-v1", "strict": True, "stop_after": self.args.stop_after, "pid": os.getpid(), "at": time.time()}
             write_atomic(self.mailbox / "mode.json", mode)
+            if os.environ.get("HIRO_READERS"):
+                # 设了 HIRO_READERS：先加载规则决策者并在后台启动 Hiro 的 sidecar，第一次饮料保留不必等（NO_LLM.md §21）
+                self.rule_decider()
+                import visit_screens
+
+                if visit_screens.HIRO_DRINKS is not None:
+                    visit_screens.HIRO_DRINKS.warm()
         print(
             f"监视信箱 {self.mailbox}（{'不问模型（--no-llm）' if getattr(self.args, 'no_llm', False) else f'模型 {self.args.model}'}，"
             f"Agent 等待 {self.agent_timeout:.0f} 秒{'，dry-run' if self.args.dry_run else ''}）",

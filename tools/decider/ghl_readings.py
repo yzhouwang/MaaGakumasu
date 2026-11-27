@@ -26,6 +26,7 @@ GHL（gakumas-headless-lab）按这些读数组装实况回放输入 LiveRun（s
 答复已存在时一并记入 choice，否则为 null（GHL 从 responses/ 取答复）。只读画面，不写 responses/。
 """
 
+import os
 import re
 import sys
 import json
@@ -560,6 +561,7 @@ def follow(reader, out, poll=0.3, retry_after=30, attempts=5):
 
 
 def main():
+    global HIRO_CHECKED
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mailbox", type=Path, required=True, help="决策信箱目录（含 decisions.jsonl 与 frames/）")
     parser.add_argument("--out", type=Path, help="输出 JSONL；--follow 时默认 <信箱>/ghl/readings.jsonl")
@@ -571,6 +573,14 @@ def main():
         parser.error("--out is required without --follow")
     reader = Reader(args.mailbox, out.parent / "vision_log")
     if args.follow:
+        if os.environ.get("HIRO_READERS"):
+            # 设了 HIRO_READERS：在后台先启动 Hiro 的 sidecar，第一次饮料保留不必等（GHL 的 NO_LLM.md §21）
+            import visit_screens
+            from hiro_drinks import HiroDrinks
+
+            visit_screens.HIRO_DRINKS, HIRO_CHECKED = HiroDrinks.from_env(), True
+            if visit_screens.HIRO_DRINKS is not None:
+                visit_screens.HIRO_DRINKS.warm()
         follow(reader, out)
         return
     rows = []
