@@ -20,7 +20,7 @@ import unicodedata
 import numpy as np
 
 from ghl_readings import P_COUNTER_ROI, P_SPENT_ROI, REFRESH_ROI, SERVICE_ROW_ROI, refresh_badge, service_fields, customize_fields
-from ghl_readings import OPTION_LEFT, option_rois, limit_rois, CUSTOMIZE_COST_ROI, CUSTOMIZE_TITLE_ROI, CUSTOMIZE_MENU_ROI, CUSTOMIZE_FOOTER_ROI
+from ghl_readings import OPTION_LEFT, OPTION_WIDTH, option_rois, limit_rois, CUSTOMIZE_COST_ROI, CUSTOMIZE_TITLE_ROI, CUSTOMIZE_MENU_ROI, CUSTOMIZE_FOOTER_ROI
 from ghl_readings import EXCHANGE_DIALOG_ROI, EXCHANGE_P_ROI, exchange_fields, selected_option
 
 CONFIDENCE = 0.6
@@ -181,6 +181,38 @@ def grid_cell(grid, row_y, column):
     return [GRIDS[grid]["columns"][column], int(row_y)]
 
 
+def tile_print(array, grid, center):
+    """
+    一格卡牌图案的指纹：格中心向内 ±40 像素（避开选中时四角的括号）缩成 10×10 的彩色小图。同一张卡（同名同强化）的图案相同，
+    滚动前后可据此认出已读过名字的格；返回扁平的整数列表（可写入状态）。
+    """
+    x, y = int(center[0]), int(center[1])
+    tile = array[max(0, y - 40) : y + 40, max(0, x - 40) : x + 40]
+    if tile.size == 0:
+        return None
+    h, w = tile.shape[:2]
+    rows = np.linspace(0, h - 1, 10).astype(int)
+    cols = np.linspace(0, w - 1, 10).astype(int)
+    return [int(v) for v in tile[np.ix_(rows, cols)].reshape(-1)]
+
+
+def same_tile(a, b, limit=14.0):
+    """两个指纹是否同一张卡的图案（平均绝对差不超过 limit）。"""
+    if not a or not b or len(a) != len(b):
+        return False
+    return float(np.abs(np.array(a, dtype=float) - np.array(b, dtype=float)).mean()) <= limit
+
+
+def grid_cells(array, grid, rows):
+    """画面上各格的中心与指纹：[(行序, 列序, [x, y], 指纹)]，按从上到下、从左到右。"""
+    spec = GRIDS[grid]
+    out = []
+    for r, y in enumerate(rows):
+        for c, x in enumerate(spec["columns"]):
+            out.append((r, c, [x, int(y)], tile_print(array, grid, (x, y))))
+    return out
+
+
 # ------------------------------------------------------------------ 相谈
 
 
@@ -243,6 +275,7 @@ def read_consult(frame):
                 selected_after=after["text"] if after else None,
                 rows=card_frames(frame.array, "list"),
             )
+            out["cells"] = grid_cells(frame.array, "list", out["rows"])
             return out
         out["screen"] = "transition"
         return out
@@ -259,6 +292,10 @@ def read_consult(frame):
         out.update(screen="main", exit=exit_box, exchange=exchange, banner=("相談" not in label) or None)
         out.update({key: fields[key] for key in ("upgrade", "remove", "refreshes")})
         out["refresh"] = refresh_button(frame)
+        # 服务按钮的框：按钮名称的第一个字与位置（「強化」约 x 123、「削除」约 x 439，按钮宽约 300）
+        for key, word, left in (("upgrade_box", "強", 120), ("remove_box", "削", 440)):
+            item = next((i for i in frame.texts(SERVICE_ROW_ROI) if i["text"].startswith(word) and abs(i["box"][0] - left) <= 40), None)
+            out[key] = [item["box"][0] - 80, item["box"][1] - 15, 300, item["box"][3] + 30] if item else None
         return out
     if button(frame, "キャンセル", left=True):
         out.update(screen="other_dialog", cancel=button(frame, "キャンセル", left=True))
@@ -338,6 +375,7 @@ def read_customize(frame):
             return out
         out.update(notice=notice or None, cards_left=cards_left, exit=button(frame, "終了", right=True), customize=button(frame, "カスタマイズ"))
         out["rows"] = card_frames(frame.array, "customize")
+        out["cells"] = grid_cells(frame.array, "customize", out["rows"])
         return out
     if button(frame, "キャンセル", left=True):
         out.update(screen="other_dialog", cancel=button(frame, "キャンセル", left=True))

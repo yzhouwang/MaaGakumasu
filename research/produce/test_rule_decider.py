@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "agent"), str(ROOT / "tools" / "decider"), str(Path(__file__).resolve().parent)]
 import visit_screens
 import rule_decider
+import rule_plans
 from rule_decider import RuleDecider, NO_PROGRESS, AWAY_FRAMES
 from opus_decider import Decider
 from test_external_decider import ghl, temporary_mailbox, decider_args
@@ -42,6 +43,8 @@ class Driver:
         (self.mailbox / "receipts").mkdir()
         self.now = now
         self.decider = RuleDecider(self.mailbox, ocr=None, read_image=lambda path: None, clock=lambda: self.now)
+        # 没有 GHL 计划的访问（L0）：不等计划
+        self.decider.ghl_wait = 0
         self.n = 0
 
     def step(self, kind, reading, candidates=TAP, session="s1", dispatched=True, other=None):
@@ -115,6 +118,7 @@ class ConsultTest(unittest.TestCase):
         row = {"request": d.last_request, "response": {"id": d.last_request["id"], "choice": "tap", "rule": answer["rule"]}}
         (d.mailbox / "decisions.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
         d.decider = RuleDecider(d.mailbox, ocr=None, read_image=lambda path: None, clock=lambda: d.now)
+        d.decider.ghl_wait = 0
         self.assertEqual(d.step("consult", {"screen": "left", "label": "中間まで"})["choice"], "done")
 
 
@@ -302,3 +306,181 @@ class NoLlmDeciderTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------- 按计划执行（L2、L3）
+
+def tile(n):
+    return [n] * 300
+
+
+def cells(names_count=4):
+    return [(index // 4, index % 4, [140 + 147 * (index % 4), 757 + 147 * (index // 4)], tile(40 * (index + 1))) for index in range(names_count)]
+
+
+def plan_row(session, ops, p=636, kind="consult"):
+    return {"session_key": session, "id": "r001", "kind": kind, "version": "ghl-maa-plan-v13", "p": p, "ops": ops, "steps": [], "text": ""}
+
+
+def op(op_id, kind, card=None, price=100, keep=0, **extra):
+    row = {"id": op_id, "op": kind, "after": [], "price": price, "keep": keep}
+    if card:
+        row.update(card=card, target={"iid": "c1", "baseId": 1, "upgraded": card.endswith("+"), "c11n": {}, "c11nKnown": True, "copies": "single"})
+    row.update(extra)
+    return row
+
+
+UPGRADE_BOX, REMOVE_BOX, ACTION, CONFIRM = [40, 933, 300, 69], [358, 934, 300, 70], [490, 1141, 64, 37], [487, 1137, 70, 43]
+
+
+def main_screen(p, upgrade=(False, 100), remove=(False, 100), refreshes=0):
+    return {"screen": "main", "label": "相談", "p": p, "exit": EXIT, "upgrade": {"used": upgrade[0], "price": upgrade[1]},
+            "remove": {"used": remove[0], "price": remove[1]}, "refreshes": refreshes, "refresh": [60, 1060, 120, 40] if refreshes else None,
+            "upgrade_box": UPGRADE_BOX, "remove_box": REMOVE_BOX}
+
+
+def list_screen(service, selected=None, price=100):
+    return {"screen": "list", "label": "強化" if service == "upgrade" else "削除", "service": service, "selected": selected, "action": ACTION,
+            "action_price": price, "cancel": CANCEL, "cells": cells()}
+
+
+def dialog(service, name, before, after):
+    return {"screen": "service_dialog", "service": service, "dialog": {"action": service, "name": name, "before": before, "after": after},
+            "confirm": CONFIRM, "cancel": CANCEL}
+
+
+class ConsultPlanTest(unittest.TestCase):
+    def driver(self, ops, p=636):
+        d = Driver(self)
+        (d.mailbox / "ghl" / "plans.jsonl").write_text(json.dumps(plan_row("s1", ops, p), ensure_ascii=False) + "\n", encoding="utf-8")
+        return d
+
+    def test_an_upgrade_is_found_paid_once_and_resolved_by_its_evidence(self):
+        d = self.driver([op("op1", "upgrade", "魅惑の視線")])
+        a = d.step("consult", main_screen(636))
+        self.assertEqual((a["choice"], a["expect"]), ("tap", "強化"))
+        a = d.step("consult", list_screen("upgrade"))
+        self.assertEqual((a["choice"], (a["x"], a["y"])), ("tap", (140, 757)))
+        a = d.step("consult", list_screen("upgrade", "国民的アイドル"))
+        self.assertEqual((a["x"], a["y"]), (287, 757))
+        a = d.step("consult", list_screen("upgrade", "魅惑の視線"))
+        self.assertEqual((a["choice"], a["expect"]), ("tap", "強化"))
+        self.assertEqual(a["checks"][1]["text"], "魅惑の視線")
+        a = d.step("consult", dialog("upgrade", "魅惑の視線", 636, 536))
+        self.assertEqual((a["choice"], a["op"]), ("tap", "op1"))
+        self.assertEqual(a["checks"][1]["text"], "636")
+        # 付款发出之后只观察：提示条点名这张卡且 P 正好减少价格，记为完成
+        a = d.step("consult", {"screen": "toast", "label": "相談", "p": 536, "toast": "魅惑の視線を強化しました"})
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "done")
+        self.assertEqual(a["choice"], "wait")
+        # 计划做完：离开
+        a = d.step("consult", main_screen(536, upgrade=(True, 125)))
+        self.assertEqual((a["choice"], a["expect"]), ("tap", "終了"))
+
+    def test_a_confirm_that_was_not_sent_is_not_counted_as_paid(self):
+        d = self.driver([op("op1", "upgrade", "魅惑の視線")])
+        d.step("consult", main_screen(636))
+        d.step("consult", list_screen("upgrade", "魅惑の視線"))
+        d.step("consult", dialog("upgrade", "魅惑の视线" if False else "魅惑の視線", 636, 536), dispatched=False)
+        self.assertIsNotNone(d.decider.visit.pay)
+        # 回执说没有发出：撤销付款状态，回到确认框再确认一次（仍只算一次付款）
+        a = d.step("consult", dialog("upgrade", "魅惑の視線", 636, 536))
+        self.assertEqual((a["choice"], a["op"]), ("tap", "op1"))
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "todo")
+
+    def test_a_payment_without_evidence_stops_before_anything_else(self):
+        d = self.driver([op("op1", "upgrade", "魅惑の視線"), op("op2", "delete", "眠気")])
+        d.step("consult", main_screen(636))
+        d.step("consult", list_screen("upgrade", "魅惑の視線"))
+        d.step("consult", dialog("upgrade", "魅惑の視線", 636, 536))
+        answers = [d.step("consult", main_screen(636)) for _ in range(rule_plans.PAY_FRAMES)]
+        self.assertEqual(answers[-1]["choice"], "stop")
+        self.assertTrue(all(a["choice"] == "wait" for a in answers[:-1]))
+
+    def test_a_dialog_naming_another_card_is_cancelled_and_the_op_skipped(self):
+        d = self.driver([op("op1", "upgrade", "魅惑の視線")])
+        d.step("consult", main_screen(636))
+        d.step("consult", list_screen("upgrade", "魅惑の視線"))
+        a = d.step("consult", dialog("upgrade", "国民的アイドル", 636, 536))
+        self.assertEqual((a["choice"], a["expect"]), ("tap", "キャンセル"))
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "skipped")
+        self.assertIsNone(d.decider.visit.pay)
+
+    def test_a_card_not_in_the_list_is_given_up_after_the_search(self):
+        d = self.driver([op("op1", "upgrade", "魅惑の視線")])
+        d.step("consult", main_screen(636))
+        names = ["A", "B", "C", "D"]
+        answers = [d.step("consult", list_screen("upgrade", names[i - 1] if i else None)) for i in range(5)]
+        # 四格都读过：滚动；滚动后的画面与之前相同（列表到底），再滚到上限后放弃
+        for _ in range(rule_plans.MAX_SCROLLS + 1):
+            answers.append(d.step("consult", list_screen("upgrade", "D")))
+        self.assertIn("scroll_down", [a["choice"] for a in answers])
+        self.assertEqual((answers[-1]["choice"], answers[-1]["expect"]), ("tap", "キャンセル"))
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "skipped")
+
+    def test_unknown_copies_are_never_removed(self):
+        target = {"iid": "c3", "baseId": 9, "upgraded": True, "c11n": {}, "c11nKnown": False, "copies": "unknown"}
+        d = self.driver([op("op1", "delete", "ゆるふわおしゃべり+", target=target)])
+        a = d.step("consult", main_screen(636))
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "skipped")
+        self.assertEqual(a["expect"], "終了")
+
+    def test_the_payment_arithmetic(self):
+        # P 300、keep 100、price 125、spendMin 200：之前 300−100 ≥ 200，之后 300−125 ≥ 100：可以
+        d = self.driver([op("op1", "upgrade", "X", price=125, keep=100, spendMin=200)], p=300)
+        self.assertEqual(d.step("consult", main_screen(300, upgrade=(False, 125)))["expect"], "強化")
+        # P 290：之前 190 < 200，跳过
+        d = self.driver([op("op1", "upgrade", "X", price=125, keep=100, spendMin=200)], p=290)
+        self.assertEqual(d.step("consult", main_screen(290, upgrade=(False, 125)))["expect"], "終了")
+
+    def test_a_refresh_with_nothing_affordable_after_it_is_not_taken(self):
+        ops = [op("op1", "refresh", price=0, keep=100, spendMin=150), op("op2", "upgrade", "X", price=150, keep=100, after=["op1"], spendMin=200)]
+        d = self.driver(ops, p=280)
+        a = d.step("consult", main_screen(280, upgrade=(True, 150), refreshes=1))
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "skipped")
+        self.assertEqual(d.decider.visit.ops["op2"]["status"], "skipped")
+        self.assertEqual(a["expect"], "終了")
+
+    def test_a_refresh_is_resolved_by_its_count_and_both_services_open(self):
+        ops = [op("op1", "refresh", price=0, keep=0, spendMin=150), op("op2", "upgrade", "X", price=125, after=["op1"])]
+        d = self.driver(ops, p=500)
+        a = d.step("consult", main_screen(500, upgrade=(True, 125), refreshes=1))
+        self.assertEqual((a["choice"], a["expect"], a["op"]), ("tap", "リフレッシュ", "op1"))
+        d.step("consult", main_screen(500, upgrade=(False, 125), refreshes=0))
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "done")
+
+
+def custom_ids(*extra):
+    return [{"id": name} for name in ("tap_grid", "scroll_down", "scroll_up", "customize", "execute", "back", "wait", "stop", "finish", *extra)]
+
+
+class CustomizePlanTest(unittest.TestCase):
+    def test_a_customization_is_found_selected_paid_and_resolved(self):
+        d = Driver(self)
+        plan = plan_row("s1", [op("op1", "customize", "魅惑の視線+", price=40, option="集中コスト値-", optionIndex=1)], p=254, kind="customize")
+        (d.mailbox / "ghl" / "plans.jsonl").write_text(json.dumps(plan, ensure_ascii=False) + "\n", encoding="utf-8")
+        grid = [(0, i, [119 + 160 * i, 707], tile(40 * (i + 1))) for i in range(4)]
+        a = d.step("customize", {"screen": "list", "label": "特別指導", "p": 254, "cells": grid}, custom_ids())
+        self.assertEqual((a["choice"], a["x"], a["y"]), ("tap_grid", 119, 707))
+        a = d.step("customize", {"screen": "list_selected", "label": "特別指導", "p": 254, "card": "魅惑の視線+", "cells": grid}, custom_ids())
+        self.assertEqual(a["choice"], "customize")
+        preview = {"screen": "preview", "label": "特別指導", "p": 254, "card": "魅惑の視線+", "cost": None, "selected": None,
+                   "options": [{"label": "集中コスト値-", "price": 40, "left": 1, "capped": False}, {"label": "元気追加", "price": 70, "left": 1, "capped": False}]}
+        option_boxes = [{"id": "option_1", "box": [45, 805, 180, 70]}, {"id": "option_2", "box": [265, 805, 180, 70]}]
+        a = d.step("customize", preview, custom_ids() + option_boxes)
+        self.assertEqual(a["choice"], "option_1")
+        a = d.step("customize", dict(preview, selected=0, cost=40), custom_ids() + option_boxes)
+        self.assertEqual((a["choice"], a["op"]), ("execute", "op1"))
+        d.step("customize", {"screen": "toast", "label": "特別指導", "p": 214, "toast": "魅惑の視線+をカスタマイズしました"}, custom_ids("dismiss"))
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "done")
+        a = d.step("customize", dict(preview, p=214, selected=None), custom_ids() + option_boxes)
+        self.assertEqual(a["choice"], "finish")
+
+    def test_unknown_copies_are_not_customized(self):
+        d = Driver(self)
+        target = {"iid": "c3", "baseId": 9, "upgraded": True, "c11n": {}, "c11nKnown": False, "copies": "unknown"}
+        plan = plan_row("s1", [op("op1", "customize", "ゆるふわおしゃべり+", price=40, option="好印象+", target=target)], p=254, kind="customize")
+        (d.mailbox / "ghl" / "plans.jsonl").write_text(json.dumps(plan, ensure_ascii=False) + "\n", encoding="utf-8")
+        a = d.step("customize", {"screen": "list", "label": "特別指導", "p": 254, "cells": []}, custom_ids())
+        self.assertEqual(a["choice"], "finish")
+        self.assertEqual(d.decider.visit.ops["op1"]["status"], "skipped")

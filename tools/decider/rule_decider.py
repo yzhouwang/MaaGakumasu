@@ -9,8 +9,11 @@ opus_decider.py --no-llm 用它回答这四种请求：读请求的截图（visi
 Agent 每次行动之后写回执（receipts/<请求 id>.json）：决策者据此知道上一个点击是否真的发出。
 
 各种请求：
-- consult（L0）：主画面点「終了」，列表与确认框点「キャンセル」；离开要有正面证据（行动选择画面，或「終了」发出后连续三帧不是相谈）。
-- customize（L0）：结束（終了）并确认（終了する，仅特别指导结束确认框）；其余弹窗「キャンセル」，提示条点掉。
+- consult（L2）：按 GHL 的计划（rule_plans.py）依次强化、删除与刷新，找卡读名字、付款只发一次并等可归因的证据；计划做完、
+  没有计划或 GHL 不作计划时离开：主画面点「終了」，列表与确认框点「キャンセル」；离开要有正面证据（行动选择画面，或「終了」
+  发出后连续三帧不是相谈）。
+- customize（L3）：按计划依次改造（找卡、选项、実行する），之后结束（終了）并确认（終了する，仅特别指导结束确认框）；
+  其余弹窗「キャンセル」，提示条点掉。
 - drink_keep（L1）：读全勾选列表（列表贴底时滚动），取 GHL 的答复（ghl/answers.jsonl 中 task 为 ghl/drink-keep：各行饮料名与
   各饮料的价值），保留价值最高的 capacity 瓶（同价按行序），逐个切换勾选框并读回，全部一致且「あと0個選択」时点「残す」；
   GHL 不答时只在游戏的初始勾选完整时点「残す」，否则停止。
@@ -24,6 +27,7 @@ import time
 from pathlib import Path
 
 import visit_screens
+import rule_plans
 from visit_screens import LABEL_ROI, TOAST_ROI, END_DIALOG_ROI
 
 # 每次访问的步数与用时（秒）上限，跨重新进入累计（NO_LLM.md §5.5）
@@ -51,6 +55,8 @@ class Visit:
         "kind": None, "key": None, "first_id": None, "started": None, "steps": 0, "idle": 0, "seen": False,
         "exit": None, "exit_tries": 0, "away": 0, "nudges": 0, "toast": 0, "last": None, "log": [],
         "drinks": None,
+        # 按计划执行（rule_plans.py）：固定的计划、各操作的状态、当前操作的阶段、待定的付款、找卡的记忆、核对过的 P、本次已改造的卡
+        "plan": None, "ops": {}, "stage": None, "pay": None, "grid": None, "pknown": None, "pchecks": 0, "cards": [], "opened": 0, "price": None,
     }
 
     def __init__(self, data):
@@ -133,6 +139,8 @@ class RuleDecider:
         self.visit = None
         self.last_kind = None
         self.restored = False
+        # 等 GHL 的访问计划与饮料保留答复的秒数（从访问的第一个请求算起）
+        self.ghl_wait = GHL_WAIT
 
     # ---------------------------------------------------------------- 访问与恢复
 
@@ -194,7 +202,12 @@ class RuleDecider:
 
     def answer(self, request):
         """回答一个请求：返回答复字段（choice、reason，可有 x、y、expect、checks），另带 rule（访问状态）与 reading（读数摘要）。"""
+        previous = self.visit
         visit = self.visit_for(request)
+        if previous is not None and previous is not visit and previous.pay:
+            # 上一次访问的付款结果未定时出现了另一次访问：不再继续，等人处理（NO_LLM.md §11 #8）
+            return {"choice": "stop", "reason": f"a new {request['kind']} visit while payment {previous.pay.get('op')} of the last visit is unresolved",
+                    "rule": visit.dump(), "reading": {}}
         kind = request["kind"]
         visit.steps += 1
         # 上一个答复的回执：是否真的发出了输入（算作进展）
@@ -207,6 +220,9 @@ class RuleDecider:
                 visit.exit = "dispatched"
             if dispatched and str(visit.last.get("choice", "")).startswith("toggle_") and visit.drinks is not None:
                 visit.drinks["mutated"] = True
+            if visit.pay and visit.last.get("op") == visit.pay.get("op") and visit.pay.get("dispatched") is None:
+                # 付款点击的回执：没有发出（守卫拒绝、画面已变）就撤销；已发出或只有 claimed（可能已发出）都按已发出观察
+                visit.pay["dispatched"] = bool(receipt and receipt.get("dispatched")) if receipt and receipt.get("dispatched") is not False else (False if receipt else True)
         before = json.dumps({k: v for k, v in visit.dump().items() if k not in ("steps", "idle", "log", "last")}, sort_keys=True, ensure_ascii=False)
         try:
             reading = visit_screens.read_visit(kind, self.read_image(self.mailbox / request["frame"]), self.ocr)
@@ -228,7 +244,8 @@ class RuleDecider:
             answer = stop(f"--stop-after {kind}: the visit ended ({answer['reason']}); stopped as asked")
         step = (request.get("context") or {}).get("step")
         visit.log.append(f"{step}:{reading.get('screen')}->{answer['choice']}")
-        visit.last = {"request_id": request["id"], "choice": answer["choice"], "marks_exit": bool(answer.pop("_exit", False))}
+        answer.pop("_scroll", None)
+        visit.last = {"request_id": request["id"], "choice": answer["choice"], "marks_exit": bool(answer.pop("_exit", False)), "op": answer.get("op")}
         answer["rule"] = visit.dump()
         answer["reading"] = {key: value for key, value in reading.items() if key in ("screen", "label", "p", "toast", "selected", "error", "left", "cut")}
         return answer
@@ -254,6 +271,14 @@ class RuleDecider:
                 if visit.exit_tries >= EXIT_TRIES:
                     return stop("終了 did not leave the 相談")
                 visit.exit = None
+        if visit.seen and visit.exit is None:
+            plan = rule_plans.pin_plan(self, visit, request)
+            if plan == "wait":
+                return wait("waiting for GHL's plan for this visit")
+            if plan is not None:
+                answer = rule_plans.consult_step(self, visit, reading)
+                if answer is not None:
+                    return answer
         if not visit.seen:
             if screen in ("story", "popup") and visit.nudges < NUDGES:
                 visit.nudges += 1
@@ -294,6 +319,14 @@ class RuleDecider:
         screen = reading["screen"]
         if screen in ("list", "list_selected", "preview", "toast", "end_dialog", "notice"):
             visit.seen = True
+        if visit.seen and visit.exit is None and screen != "end_dialog":
+            plan = rule_plans.pin_plan(self, visit, request)
+            if plan == "wait":
+                return wait("waiting for GHL's plan for this visit")
+            if plan is not None:
+                answer = rule_plans.customize_step(self, visit, reading, ids, request)
+                if answer is not None:
+                    return answer
         if screen == "end_dialog" and "dialog_confirm" in ids:
             return {"choice": "dialog_confirm", "reason": "L0: confirm leaving 特別指導 (終了する)", "checks": [{"roi": END_DIALOG_ROI, "text": "終了確認"}]}
         if "dialog_cancel" in ids:
