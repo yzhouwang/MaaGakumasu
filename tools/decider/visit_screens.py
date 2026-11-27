@@ -5,7 +5,8 @@
 
 画面类别：
 - consult：main（相谈主画面）、list（强化、删除的卡牌列表）、service_dialog（スキルカード強化/削除 确认框）、exchange_dialog
-  （交換確認，L5 之前一律取消）、toast（「…しました」提示，或 P 道具、支援的提示）、other_dialog、transition、left；
+  （交換確認，L5 之前一律取消）、toast（「…しました」提示）、notice（P 道具、支援的触发横幅）、story、popup、other_dialog、
+  transition、left；
 - customize：list、list_selected（选中卡牌，上方为其详情与カスタマイズメニュー）、preview（改造预览）、toast、notice（P 道具
   的触发横幅）、end_dialog（特別指導終了確認）、other_dialog、transition、left；
 - drink_keep：keep（Pドリンク所持上限）、transition、left；
@@ -247,11 +248,15 @@ def read_consult(frame):
         return out
     exit_box = button(frame, "終了", right=True)
     exchange = button(frame, "交換する")
+    if "時、" in frame.joined(NOTICE_ROI) and ("相談" in label or exit_box or exchange):
+        # P 道具、支援的触发横幅盖在相谈主画面上：等它离开
+        out["screen"] = "notice"
+        return out
     if exit_box or exchange:
         # 相谈主画面（左上角的标签可能被任务横幅盖住：此时 P 点数读不到，执行器等它离开）
         row, refresh, spent = (frame.texts(roi) for roi in (SERVICE_ROW_ROI, REFRESH_ROI, P_SPENT_ROI))
         fields = service_fields(row, refresh, spent, refresh_badge(frame.array))
-        out.update(screen="main", exit=exit_box, exchange=exchange, notice=("時、" in frame.joined(NOTICE_ROI)) or None, banner=("相談" not in label) or None)
+        out.update(screen="main", exit=exit_box, exchange=exchange, banner=("相談" not in label) or None)
         out.update({key: fields[key] for key in ("upgrade", "remove", "refreshes")})
         out["refresh"] = refresh_button(frame)
         return out
@@ -290,7 +295,11 @@ def read_customize(frame):
     if toast and "カスタマイズしました" in toast:
         out.update(screen="toast", toast=toast)
         return out
-    notice = "時、" in frame.joined(NOTICE_ROI)
+    if "時、" in frame.joined(NOTICE_ROI):
+        # P 道具的触发横幅（「スキルカードカスタマイズ時、…」）盖在画面上：等它离开
+        out["screen"] = "notice"
+        return out
+    notice = False
     if button(frame, "実行") or button(frame, "一覧"):
         slots = [tuple(frame.texts(roi) for roi in option_rois(slot)) for slot in range(len(OPTION_LEFT))]
         limits = [tuple(frame.texts(roi) for roi in limit_rois(slot)) for slot in range(len(OPTION_LEFT))]

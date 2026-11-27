@@ -237,7 +237,7 @@ class RuleDecider:
 
     def _consult(self, request, visit, reading):
         screen = reading["screen"]
-        own = screen in ("main", "list", "service_dialog", "exchange_dialog", "toast")
+        own = screen in ("main", "list", "service_dialog", "exchange_dialog", "toast", "notice")
         if own:
             visit.seen = True
         if visit.exit == "dispatched":
@@ -261,9 +261,9 @@ class RuleDecider:
                 return tap(None, f"{screen} before the 相談: tap a neutral point", checks=checks, point=NEUTRAL)
             if screen in ("left", "transition", "unknown", "story", "popup"):
                 return wait("the 相談 is not on screen yet")
+        if screen == "notice":
+            return wait("a P-item notice is showing")
         if screen == "main":
-            if reading.get("notice"):
-                return wait("a P-item notice is showing")
             if reading.get("exit"):
                 visit.exit_tries += 1
                 answer = tap(reading["exit"], "L0: leave the 相談 (終了)", "終了", None if reading.get("banner") else label_check("相談"))
@@ -292,7 +292,7 @@ class RuleDecider:
     def _customize(self, request, visit, reading):
         ids = [item["id"] for item in request["candidates"]]
         screen = reading["screen"]
-        if screen in ("list", "list_selected", "preview", "toast", "end_dialog"):
+        if screen in ("list", "list_selected", "preview", "toast", "end_dialog", "notice"):
             visit.seen = True
         if screen == "end_dialog" and "dialog_confirm" in ids:
             return {"choice": "dialog_confirm", "reason": "L0: confirm leaving 特別指導 (終了する)", "checks": [{"roi": END_DIALOG_ROI, "text": "終了確認"}]}
@@ -300,7 +300,7 @@ class RuleDecider:
             return {"choice": "dialog_cancel", "reason": f"L0: close the dialog ({screen})"}
         if screen == "toast" and "dismiss" in ids:
             return {"choice": "dismiss", "reason": "dismiss the message over 終了", "checks": [{"roi": TOAST_ROI, "text": "しました"}]}
-        if reading.get("notice"):
+        if screen == "notice":
             return wait("a P-item notice is showing")
         if "finish" in ids and screen in ("list", "list_selected", "preview"):
             visit.exit = "requested"

@@ -96,17 +96,17 @@ class ConsultTest(unittest.TestCase):
 
     def test_no_progress_stops_the_visit(self):
         d = Driver(self)
-        d.step("consult", {"screen": "main", "label": "相談", "notice": True, "exit": EXIT})
-        answers = [d.step("consult", {"screen": "main", "label": "相談", "notice": True, "exit": EXIT}) for _ in range(NO_PROGRESS)]
+        d.step("consult", {"screen": "notice", "label": "相談"})
+        answers = [d.step("consult", {"screen": "notice", "label": "相談"}) for _ in range(NO_PROGRESS)]
         self.assertEqual(answers[-1]["choice"], "stop")
         self.assertIn("no progress", answers[-1]["reason"])
 
     def test_a_re_entered_session_continues_the_visit_another_kind_starts_a_new_one(self):
         d = Driver(self)
-        d.step("consult", {"screen": "main", "label": "相談", "notice": True})
-        d.step("consult", {"screen": "main", "label": "相談", "notice": True}, session="s2")
+        d.step("consult", {"screen": "notice", "label": "相談"})
+        d.step("consult", {"screen": "notice", "label": "相談"}, session="s2")
         self.assertEqual(d.decider.visit.steps, 2)
-        d.step("consult", {"screen": "main", "label": "相談", "notice": True}, session="s3", other="battle")
+        d.step("consult", {"screen": "notice", "label": "相談"}, session="s3", other="battle")
         self.assertEqual(d.decider.visit.steps, 1)
 
     def test_state_is_restored_after_a_restart(self):
