@@ -5,7 +5,7 @@
 第二部分读合成帧（research/produce/compose_anomaly_frames.py 用登记表的模板合成）：设置 ANOMALY_FRAMES_DIR 为合成
 目录时，用真实的 MaaFramework OCR 与模板匹配读取每一帧，核对姿态、阶段、全力值、下一姿态与回合、保留张数与上限、
 热意，并核对 ghl_frame 的 anomaly 字段；设置 ANOMALY_FRAMES_OUT 时把各帧的 GHL 帧写入该文件（GHL 的回放测试用）。
-需要 MaaGakumasu.app 的 Python（maafw）：
+需要 MaaGakumasu.app 的 Python（maafw），且单独运行（与其他测试模块同一进程时 maafw 无法再创建 Resource，读帧部分会跳过）：
     ANOMALY_FRAMES_DIR=<目录> $APPPY -m unittest research.produce.test_anomaly_frames
 """
 
@@ -61,6 +61,19 @@ class AnomalyBlockTest(unittest.TestCase):
         )
         self.assertIsNone(anomaly_block({**state, "buffs": []})["enthusiasm"])
 
+    def test_held_count_and_enthusiasm_survive_an_unconfirmed_stance(self):
+        """姿态图标未确认（のんびり 无模板等）时，单独读到的保留张数与热意照样转发，姿态各字段为 None。"""
+        state = {
+            "anomaly": {"hud_present": False, "stance": {"value": None, "status": "unknown"}, "held_cards_count": observed(1), "held_cards_capacity": observed(2)},
+            "buffs": [{"key": "enthusiasm", "value": 10}],
+        }
+        self.assertEqual(
+            anomaly_block(state),
+            {"stance": None, "stage": None, "fullPowerCharge": None, "nextStance": None, "turnsToNext": None, "held": 1, "heldCap": 2, "enthusiasm": 10},
+        )
+        self.assertEqual(anomaly_block({**state, "buffs": []})["held"], 1)
+        self.assertIsNone(anomaly_block({"anomaly": {"hud_present": False, "held_cards_count": {"value": None}}, "buffs": []}))
+
 
 @unittest.skipUnless(os.environ.get("ANOMALY_FRAMES_DIR"), "ANOMALY_FRAMES_DIR 未设置：没有合成帧")
 class AnomalyFramesTest(unittest.TestCase):
@@ -73,7 +86,11 @@ class AnomalyFramesTest(unittest.TestCase):
         cls.dir = Path(os.environ["ANOMALY_FRAMES_DIR"])
         cls.expected = json.loads((cls.dir / "expected.json").read_text(encoding="utf-8"))["frames"]
         resource = ROOT / "assets" / "resource" / "base"
-        vision = OfflineVision(resource, cls.dir / "vision_log")
+        try:
+            vision = OfflineVision(resource, cls.dir / "vision_log")
+        except RuntimeError as error:
+            # 与其他测试模块同一进程运行时，maafw 无法再创建 Resource：此测试需单独运行（见模块说明）。
+            raise unittest.SkipTest(f"maafw 的 Resource 在本进程中无法创建，请单独运行：{error}")
         vision.state_reader = BattleStateReader(ROOT / "assets" / "data" / "battle_buff_templates.json", vision._read_title, vision.match_buff_templates, resource / "image")
         cls.states = {}
         for name in cls.expected:

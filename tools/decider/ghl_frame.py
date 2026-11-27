@@ -234,14 +234,22 @@ ANOMALY_KEYS = (
 
 
 def anomaly_block(state):
-    """读取器确认非凡 HUD（姿态图标）时返回 GHL 的 anomaly 字段，否则返回 None（逻辑与感性的帧不变）。
+    """读取器读到非凡 HUD 的任一字段时返回 GHL 的 anomaly 字段，否则返回 None（逻辑与感性的帧不变）。
 
-    读不到的字段为 None，从不当作 0；热意取自 Buff 列，未列出时为 None（是否为 0 由 GHL 判断）。
-    GHL 用姿态、阶段、全力值与热意重设回放的状态；保留卡只给张数，GHL 只拿它核对自己的保留区，不改写。
+    姿态图标确认时给出全部字段；未确认时（例如还没有模板的「のんびり」，或没有预告的通常姿态）姿态、阶段、全力值、
+    下一姿态与回合为 None，单独读到的保留张数与热意照样给出。读不到的字段为 None，从不当作 0；热意取自 Buff 列，
+    未列出时为 None（是否为 0 由 GHL 判断）。GHL 用姿态、阶段、全力值与热意重设回放的状态；保留卡只给张数，
+    GHL 只拿它核对自己的保留区，不改写。
     """
     anomaly = state.get("anomaly") or {}
-    if not anomaly.get("hud_present"):
-        return None
-    block = {target: (anomaly.get(source) or {}).get("value") for source, target in ANOMALY_KEYS}
-    block["enthusiasm"] = next((buff["value"] for buff in state.get("buffs") or [] if buff["key"] == "enthusiasm"), None)
+    enthusiasm = next((buff["value"] for buff in state.get("buffs") or [] if buff["key"] == "enthusiasm"), None)
+    if anomaly.get("hud_present"):
+        block = {target: (anomaly.get(source) or {}).get("value") for source, target in ANOMALY_KEYS}
+    else:
+        held = {target: (anomaly.get(source) or {}).get("value") for source, target in ANOMALY_KEYS if target in ("held", "heldCap")}
+        if held.get("held") is None and enthusiasm is None:
+            return None
+        block = {target: None for _, target in ANOMALY_KEYS}
+        block.update(held)
+    block["enthusiasm"] = enthusiasm
     return block
