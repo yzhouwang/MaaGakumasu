@@ -8,7 +8,7 @@ from utils import logger
 from produce.battle import ProduceCardsAuto
 from produce.events import ProduceChooseEventAuto, ProduceChooseEventBase, ProduceChooseNIAEventAuto
 from produce.console import policy_name
-from produce.decider import ExternalDecider, GUARD_REFUSALS, LAST_LOOP, STOP, guarded_tap, run_interactive, stop_task
+from produce.decider import ExternalDecider, GUARD_REFUSALS, LAST_LOOP, STOP, guarded_swipe, guarded_tap, run_interactive, stop_task
 from produce.options import ProduceKeepDrinkAuto, ProduceChooseWorkAuto, ProduceChooseMirrorAuto, ProduceChooseOptionsAuto
 from produce.rewards import (
     LEGEND_TAKE_BUTTON,
@@ -323,9 +323,13 @@ class ProduceCustomizeExternal(CustomAction):
                     continue
                 tapped = self._tap(context, image, chosen.get("request_id"), None, action, point=(x, y), checks=chosen.get("checks"))
             elif action in ("scroll_down", "scroll_up"):
+                # 经停止闩与答复的 checks，写回执（与其余输入一样；严格模式下决策者按回执判断滚动是否发出）
                 begin, end = (900, 700) if action == "scroll_down" else (700, 900)
-                context.tasker.controller.post_swipe(360, begin, 360, end, 500).wait()
-                tapped = "tapped"
+                swiped = guarded_swipe(context, decider, "customize", chosen.get("request_id"), (360, begin), (360, end), choice=action,
+                                       checks=chosen.get("checks"), ocr=self.ocr)
+                if not swiped:
+                    self._refused = getattr(self, "_refused", 0) + 1
+                tapped = "tapped" if swiped else "refused"
             elif action == "wait":
                 time.sleep(1.0)
                 tapped = "tapped"

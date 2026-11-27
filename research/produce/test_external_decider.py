@@ -155,7 +155,7 @@ class CustomizeLoopTest(unittest.TestCase):
 
         def __init__(self, answers):
             self.answers, self.requests, self.steps = list(answers), [], []
-            self.guarded, self.stopped = [], None
+            self.guarded, self.stopped, self.receipts = [], None, []
 
         def ask(self, kind, image, candidates, **kwargs):
             self.requests.append(([c["id"] for c in candidates], kwargs.get("fallback")))
@@ -170,9 +170,13 @@ class CustomizeLoopTest(unittest.TestCase):
         def record_stop(self, request_id, kind, reason):
             self.stopped = (request_id, kind, reason)
 
+        def record_receipt(self, request_id, choice, dispatched, point, why=""):
+            self.receipts.append((request_id, choice, dispatched))
+
     def run_customize(self, answers, screen="menu", confirm_on_exit=True, exit_visible=True, misses=0, **attrs):
         game = self.game = {"screen": screen, "misses": misses}
         context, controller = fake_context()
+        self.controller = controller
         inside = lambda box, x, y: box[0] <= x <= box[0] + box[2] and box[1] <= y <= box[1] + box[3]
 
         def click(x, y):
@@ -243,6 +247,13 @@ class CustomizeLoopTest(unittest.TestCase):
         self.assertEqual(game["screen"], "left")
         self.assertEqual(clicks, [(646, 979), (504, 1160)])
         self.assertEqual(requests[1], (["dialog_cancel", "dialog_confirm", "wait", "stop"], "dialog_confirm"))
+
+    def test_a_scroll_goes_through_the_guard_and_leaves_a_receipt(self):
+        # 滚动与其余输入一样经停止闩与 checks，并写回执（GHL 的 docs/maagakumasu/NO_LLM.md §6：每个输入都有回执）
+        result, game, clicks, requests = self.run_customize(["scroll_down", "finish", "dialog_confirm"])
+        self.assertTrue(result)
+        self.assertEqual(self.controller.swipes, [(360, 900, 360, 700)])
+        self.assertIn("scroll_down", [choice for _, choice, dispatched in self.decider.receipts if dispatched is True])
 
     def test_leaving_without_a_confirmation(self):
         result, game, clicks, requests = self.run_customize(["finish"], confirm_on_exit=False)
