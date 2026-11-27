@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "agent"), str(ROOT / "tools" / "decider")]
 import custom.action.produce as produce_actions
 from opus_decider import HANDOFF_KEEP, HANDOFF_LINES, HANDOFF_LINE_CHARS, Decider, ghl_choice, parse_args, read_ghl_plans, read_ghl_answers
-from produce.decider import ExternalDecider, _next_session, run_interactive
+from produce.decider import STOP, ExternalDecider, _next_session, run_interactive
 
 IMAGE = np.zeros((1280, 720, 3), dtype=np.uint8)
 
@@ -78,6 +78,10 @@ class ScriptedDecider:
 
 
 class InteractiveLoopTest(unittest.TestCase):
+    def setUp(self):
+        STOP.update(latched=False, reason=None)
+        self.addCleanup(STOP.update, latched=False, reason=None)
+
     def run_loop(self, answers, done_after=None, stopping=False):
         context, controller = fake_context(stopping)
         decider = ScriptedDecider(answers)
@@ -140,7 +144,9 @@ class CustomizeLoopTest(unittest.TestCase):
     PANEL_CLOSE = [320, 1120, 80, 80]
 
     def setUp(self):
-        # 关不掉的面板跨次进入累计，测试之间清零
+        # 关不掉的面板跨次进入累计，测试之间清零；停止闩为进程级，同样清零
+        STOP.update(latched=False, reason=None)
+        self.addCleanup(STOP.update, latched=False, reason=None)
         produce_actions.ProduceCustomizeExternal._overlay_rounds = 0
         self.addCleanup(setattr, produce_actions.ProduceCustomizeExternal, "_overlay_rounds", 0)
 

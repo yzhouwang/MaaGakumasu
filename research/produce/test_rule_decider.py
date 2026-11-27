@@ -170,7 +170,7 @@ class NoLlmDeciderTest(unittest.TestCase):
         decider.rule = mock.Mock()
         decider.rule.answer.return_value = {"choice": "tap", "x": 642, "y": 1084, "expect": "終了", "reason": "L0", "rule": {"session_key": "s"}}
         response = self.handle(decider, "q", {**request("consult", 0), "frame": "frames/q.png"})
-        self.assertEqual((response["choice"], response["source"], response["expect"]), ("tap", "rule", "終了"))
+        self.assertEqual((response["choice"], response["source"], response["expect"], response["strict"]), ("tap", "rule", "終了", True))
         # 规则答复不在候选中：回答 fallback
         decider.rule.answer.return_value = {"choice": "execute", "reason": "x"}
         response = self.handle(decider, "q2", {**request("consult", 1), "frame": "frames/q2.png"})

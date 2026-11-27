@@ -14,7 +14,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "agent"), str(ROOT / "tools" / "decider")]
 from produce import guard
-from produce.decider import INTERACTIVE_SAFE_AREAS, run_interactive, target_changed
+from produce.decider import INTERACTIVE_SAFE_AREAS, STOP, LAST_LOOP, run_interactive, target_changed
 
 IMAGE = np.zeros((1280, 720, 3), dtype=np.uint8)
 
@@ -109,17 +109,27 @@ class Decider:
     def record_stop(self, request_id, kind, reason):
         self.stopped = (request_id, kind, reason)
 
+    def record_receipt(self, request_id, choice, dispatched, point=None, why=""):
+        self.receipts = getattr(self, "receipts", []) + [(request_id, choice, dispatched, why)]
 
-def loop(answers, ocr, frames=None):
+
+def loop(answers, ocr, frames=None, is_done=lambda image: False, max_steps=8):
     controller = FakeController(frames)
-    context = SimpleNamespace(tasker=SimpleNamespace(controller=controller, stopping=False))
+    stops = []
+    context = SimpleNamespace(tasker=SimpleNamespace(controller=controller, stopping=False, post_stop=lambda: stops.append(True)))
     decider = Decider(answers)
-    result = run_interactive(context, decider, "consult", is_done=lambda image: False, session_key="t", step_delay=0, ocr=ocr, max_steps=8)
+    result = run_interactive(context, decider, "consult", is_done=is_done, session_key="t", step_delay=0, ocr=ocr, max_steps=max_steps)
+    decider.post_stops = stops
     return result, controller, decider
 
 
 class GuardedLoopTest(unittest.TestCase):
     EXIT = ([584, 1140, 117, 40], "X終了")
+
+    def setUp(self):
+        # 停止闩为进程级：测试之间清零
+        STOP.update(latched=False, reason=None)
+        self.addCleanup(STOP.update, latched=False, reason=None)
 
     def test_a_tap_outside_the_safe_area_with_its_text_is_made(self):
         result, controller, decider = loop([{"id": "tap", "point": [642, 1160], "expect": "終了"}, {"id": "done"}], texts_at([self.EXIT]))
@@ -149,6 +159,52 @@ class GuardedLoopTest(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(decider.stopped, ("r1", "consult", "未知画面"))
         self.assertIn("stop", decider.requests[0])
+
+    def test_the_stop_latches_and_stops_the_whole_task(self):
+        result, controller, decider = loop([{"id": "stop", "reason": "未知画面"}], texts_at([]))
+        self.assertFalse(result)
+        self.assertTrue(STOP["latched"])
+        self.assertEqual(decider.post_stops, [True])
+        # 停止闩落下后不再发出任何输入，也不再询问
+        result, controller, decider = loop([{"id": "tap", "point": [360, 700]}], texts_at([]))
+        self.assertFalse(result)
+        self.assertEqual((controller.clicks, decider.requests), ([], []))
+
+    def test_receipts_say_what_was_dispatched(self):
+        answers = [{"id": "tap", "point": [360, 700]}, {"id": "tap", "point": [360, 700], "reason": "x"}, {"id": "done"}]
+        ocr = texts_at([])
+        calls = {"n": 0}
+
+        def ocr_second_refused(image, roi):
+            calls["n"] += 1
+            return [{"text": "購入する", "confidence": 1.0, "box": [300, 680, 120, 40]}] if calls["n"] > 2 and roi[1] < 760 else ocr(image, roi)
+
+        result, controller, decider = loop(answers, ocr_second_refused)
+        self.assertEqual([r[2] for r in decider.receipts], [True, False])
+        self.assertEqual(decider.receipts[1][3], "guard")
+
+    def test_checks_must_be_read_on_the_fresh_frame(self):
+        label = ([88, 34, 47, 28], "相談")
+        answer = {"id": "tap", "point": [360, 700], "checks": [{"roi": [0, 28, 200, 58], "text": "相談"}]}
+        result, controller, decider = loop([answer, {"id": "done"}], texts_at([label]))
+        self.assertEqual(controller.clicks, [(360, 700)])
+        result, controller, decider = loop([dict(answer, checks=[{"roi": [0, 28, 200, 58], "text": "強化"}])] * 3, texts_at([label]))
+        self.assertEqual(controller.clicks, [])
+        self.assertFalse(result)
+
+    def test_strict_mode_never_hands_back(self):
+        # 严格模式：步数上限时停止任务（不交还原有流程），也不再按 is_done 自行结束
+        answers = [{"id": "wait", "strict": True}] * 3
+        result, controller, decider = loop(answers, texts_at([]), is_done=lambda image: False, max_steps=3)
+        self.assertFalse(result)
+        self.assertTrue(STOP["latched"])
+        self.assertTrue(LAST_LOOP["strict"])
+        STOP.update(latched=False, reason=None)
+        done_flags = iter([False, True, True, True])
+        result, controller, decider = loop([{"id": "wait", "strict": True}, {"id": "done"}], texts_at([]), is_done=lambda image: next(done_flags))
+        # 第二轮的 is_done 为真，但严格模式下仍询问，直到决策者答 done
+        self.assertTrue(result)
+        self.assertEqual(len(decider.requests), 2)
 
     def test_position_refusals_keep_the_old_rule(self):
         # 不在安全区域且没有目标文字：与原有规则一样算作无效答复，三次后交还（不停止任务）

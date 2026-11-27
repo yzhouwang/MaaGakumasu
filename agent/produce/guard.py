@@ -16,6 +16,8 @@ FORBIDDEN = ("ジュエル", "購入", "課金", "有償", "破棄", "リタイ�
 SAFE_BUTTONS = ("キャンセル", "閉じる")
 # 画面带：顶部状态栏以下、底部菜单栏以上（危险弹窗的文字都在其中）
 SCREEN_BAND = [0, 90, 720, 1110]
+# 购买（L5）之前，交換確認对话框同样只允许「キャンセル」「閉じる」
+DANGEROUS_DIALOGS = ("交換確認",)
 # 绝不点击的区域：顶部状态栏（可打开审查基准等面板）与底部菜单栏（可进入放弃培育等菜单）
 NO_TAP_ABOVE, NO_TAP_BELOW = 150, 1200
 # 自由点击的目标窗口（以点为中心的宽、高）
@@ -71,7 +73,7 @@ def in_areas(point, areas):
     return any(ax <= x <= ax + aw and ay <= y <= ay + ah for ax, ay, aw, ah in areas)
 
 
-def check(ocr, image, point, *, box=None, expect=None, safe_areas=None):
+def check(ocr, image, point, *, box=None, expect=None, safe_areas=None, checks=None):
     """
     点击前的检查，返回 Verdict(ok, why, texts, area)：texts 为读到的文字 {"target": [...], "screen": [...]}，
     area 为真表示因位置拒绝（未读文字）。
@@ -81,6 +83,7 @@ def check(ocr, image, point, *, box=None, expect=None, safe_areas=None):
         box: 候选的框 [x, y, w, h]；目标文字在框（与点击窗口）内读取。
         expect: 目标处应有的文字（例如「終了」）；给出时须读到，否则拒绝。
         safe_areas: 默认安全区域；点击在其外时须给出 expect。
+        checks: 画面上另须读到的文字 [{"roi": [x, y, w, h], "text": ...}]（画面标签、确认框标题、卡牌名等），逐个核对。
     """
     x, y = point
     texts = {"target": [], "screen": []}
@@ -96,9 +99,15 @@ def check(ocr, image, point, *, box=None, expect=None, safe_areas=None):
         return Verdict(False, f"目标处有「{hit}」", texts, False)
     if expect and normalize(expect) not in joined:
         return Verdict(False, f"目标处读不到「{expect}」（读到 {target}）", texts, False)
+    for item in checks or []:
+        roi, want = item.get("roi"), normalize(item.get("text"))
+        found = "".join(entry["text"] for entry in ocr(image, clip_roi(roi)) if entry["confidence"] >= CONFIDENCE) if roi else ""
+        texts.setdefault("checks", []).append(found)
+        if not want or want not in normalize(found).replace(" ", ""):
+            return Verdict(False, f"画面上读不到「{item.get('text')}」（{roi} 读到「{found}」）", texts, False)
     screen = [item["text"] for item in ocr(image, SCREEN_BAND) if item["confidence"] >= CONFIDENCE]
     texts["screen"] = screen
-    danger = next((word for word in FORBIDDEN if word in "".join(screen)), None)
+    danger = next((word for word in FORBIDDEN + DANGEROUS_DIALOGS if word in "".join(screen)), None)
     if danger and not any(word in joined for word in SAFE_BUTTONS):
         return Verdict(False, f"画面有「{danger}」，只允许「キャンセル」或「閉じる」", texts, False)
     return Verdict(True, "", texts, False)

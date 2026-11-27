@@ -9,7 +9,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.agent.agent_server import AgentServer
 
-from .decider import ExternalDecider
+from .decider import STOP, ExternalDecider
 from .sessions import SESSIONS
 
 
@@ -306,6 +306,9 @@ class ProduceChooseEventBase(CustomAction):
         if run_task:
             logger.info(f"执行任务{run_task}")
             context.run_task(run_task)
+            if STOP["latched"]:
+                # 相谈等交互画面已停止任务等人处理：本动作也报告失败，不再继续
+                return False
         return True
 
     def _find_attr_event(self, events: list, attr: str, need_sp: bool = False) -> Optional[list]:

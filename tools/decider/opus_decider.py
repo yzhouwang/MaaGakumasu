@@ -561,7 +561,8 @@ class Decider:
         if getattr(self.args, "no_llm", False) and request["kind"] in RULE_KINDS:
             started = time.time()
             answer = self.rule_decider().answer(request)
-            response = {"id": request["id"], **answer, "source": "rule", "meta": {"seconds": round(time.time() - started, 1)}}
+            # strict：Agent 的交互循环不把访问交还原有流程，上限或多次无效时停止任务（NO_LLM.md §5.5）
+            response = {"id": request["id"], **answer, "source": "rule", "strict": True, "meta": {"seconds": round(time.time() - started, 1)}}
             if response["choice"] not in ids:
                 response = {"id": request["id"], "choice": request.get("fallback"), "reason": f"rule answer {answer['choice']!r} is not a candidate", "source": "fallback"}
             self.finish(path, request, {}, "", response)
