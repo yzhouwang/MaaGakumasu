@@ -10,9 +10,12 @@
 - responses/<id>.json：决策者的答复 {"id": ..., "choice": <候选 id>, "reason": ...}；
 - consumed/<id>.json：Agent 实际采用的结果 {"id", "choice": <采用的候选 id，回退原有逻辑时为 null>, "source": decider/invalid/timeout/stopped, "at"}。
   答复可能在超时之后才到，或不在候选中；只读信箱的旁观者（例如 GHL 的实况桥）据此还原实际执行的操作。
-- changes/<id>.json：奖励选了重抽（reroll）或除去（remove_<n>）时的经过（点击、画面 frames/<id>-change-<序号>.png、是否生效）。
+- changes/<id>.json：奖励选了重抽（reroll）或除去（remove_<n>）时的经过（点击、画面 frames/<id>-change-<序号>.png、是否生效）；
+- guard/<id>.json：点击守卫（guard.py）拒绝的点击：坐标、原因与读到的文字；
+- stopped.json：任务因未知画面等原因停止时的记录（原因、请求 id、画面），等人处理。
 
-决策者只返回候选 id，点击仍由 Agent 按候选框执行；答复不在候选中时视为无效并回退。
+决策者只返回候选 id，点击仍由 Agent 按候选框执行；答复不在候选中时视为无效并回退。答复可另给 expect：点击目标处应读到的文字，
+守卫读到才点击（GHL 的 docs/maagakumasu/NO_LLM.md §6）。
 """
 
 import os
@@ -24,6 +27,8 @@ from pathlib import Path
 
 from utils import logger
 from utils.image_io import encode_png
+
+from . import guard
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = ROOT / "config" / "decider.json"
@@ -135,6 +140,8 @@ class ExternalDecider:
                 result = {**chosen, "reason": response.get("reason", ""), "request_id": request_id}
                 if isinstance(response.get("x"), int) and isinstance(response.get("y"), int):
                     result["point"] = [response["x"], response["y"]]
+                if isinstance(response.get("expect"), str) and response["expect"]:
+                    result["expect"] = response["expect"]
                 return result
             time.sleep(POLL_INTERVAL)
         logger.warning(f"外部决策超时（{self.timeout:.0f} 秒），使用原有逻辑")
@@ -163,6 +170,22 @@ class ExternalDecider:
         except Exception:
             logger.exception("重抽、除去的画面保存失败")
 
+    def record_guard(self, request_id, point, why: str, texts: dict):
+        """记下守卫拒绝的点击（guard/<请求 id>.json，同一请求多次拒绝时保留最后一次）；写入失败只记日志。"""
+        try:
+            record = {"id": request_id, "point": list(point), "why": why, "texts": texts, "at": time.time()}
+            _write_atomic(self.mailbox / "guard" / f"{request_id}.json", json.dumps(record, ensure_ascii=False, indent=1).encode("utf-8"))
+        except Exception:
+            logger.exception("守卫记录写入失败")
+
+    def record_stop(self, request_id, kind: str, reason: str):
+        """任务停止、等人处理：写入 stopped.json（原因、请求 id、画面）；写入失败只记日志。"""
+        try:
+            record = {"id": request_id, "kind": kind, "reason": reason, "frame": f"frames/{request_id}.png" if request_id else None, "at": time.time()}
+            _write_atomic(self.mailbox / "stopped.json", json.dumps(record, ensure_ascii=False, indent=1).encode("utf-8"))
+        except Exception:
+            logger.exception("停止记录写入失败")
+
     def _consumed(self, request_id: str, choice, source: str):
         """记录实际采用的结果；写入失败只记日志，不影响本次决策。"""
         try:
@@ -173,25 +196,73 @@ class ExternalDecider:
 
 
 INTERACTIVE_SAFE_AREAS = ([0, 150, 720, 880], [0, 1030, 720, 110])
+# 点击前重新截图，目标窗口与决策时的画面相差超过此值（平均绝对差，0–255）时视为画面已变化，不点击、重新询问
+TARGET_CHANGED = 12.0
+# 一次访问中守卫拒绝的点击达到此数时停止任务
+GUARD_REFUSALS = 3
+
+
+def target_changed(before, after, point, box=None) -> bool:
+    """点击目标处的画面是否已变化（决策时的截图与点击前重新截取的截图比较）。"""
+    if before is None or after is None or before.shape != after.shape:
+        return True
+    x, y, w, h = guard.target_roi(point, box)
+    a = before[y : y + h, x : x + w].astype(float)
+    b = after[y : y + h, x : x + w].astype(float)
+    return a.size == 0 or float(abs(a - b).mean()) > TARGET_CHANGED
+
+
+def guarded_tap(context, decider, kind, request_id, image, point, *, box=None, expect=None, safe_areas=None, ocr=None):
+    """
+    经守卫点击：位置先查（不在安全区域且没有目标文字、或在状态栏与菜单栏：返回 "area"，不读文字）；再重新截图，目标处与决策时的
+    画面相同才读文字检查并点击。返回 "tapped"、"changed"（画面已变，未点击）、"area" 或 "refused"（守卫按文字拒绝）。
+    """
+    position = guard.check(lambda *_: [], image, point, box=box, expect=expect or None, safe_areas=safe_areas)
+    if position.area:
+        logger.warning(f"{kind}：点击位置不允许 {tuple(point)}：{position.why}")
+        return "area"
+    fresh = context.tasker.controller.post_screencap().wait().get()
+    if target_changed(image, fresh, point, box):
+        logger.info(f"{kind}：点击目标处的画面已变化，不点击 {tuple(point)}")
+        return "changed"
+    verdict = guard.check(ocr or guard.live_ocr(context), fresh, point, box=box, expect=expect, safe_areas=safe_areas)
+    if not verdict.ok:
+        logger.warning(f"{kind}：守卫拒绝点击 {tuple(point)}：{verdict.why}")
+        if decider is not None:
+            decider.record_guard(request_id, point, verdict.why, verdict.texts)
+        return "area" if verdict.area else "refused"
+    context.tasker.controller.post_click(int(point[0]), int(point[1])).wait()
+    return "tapped"
+
+
+def stop_task(context, decider, kind, request_id, reason: str) -> bool:
+    """停止任务、等人处理：记下原因并返回 False（任务失败，runner 退出）；不由任何模型接手。"""
+    logger.error(f"{kind}：停止任务，请手动处理：{reason}")
+    if decider is not None:
+        decider.record_stop(request_id, kind, reason)
+    return False
 
 
 def run_interactive(
-    context, decider, kind, *, is_done, session_key, screen_info=None, safe_areas=INTERACTIVE_SAFE_AREAS, max_steps=50, step_delay=1.5
+    context, decider, kind, *, is_done, session_key, screen_info=None, safe_areas=INTERACTIVE_SAFE_AREAS, max_steps=50, step_delay=1.5, ocr=None
 ):
     """
-    逐步把当前画面交给外部决策者，按答复点击/滚动/等待，直到画面离开（is_done 返回 True）或决策者表示结束。
+    逐步把当前画面交给外部决策者，按答复点击/滚动/等待，直到画面离开（is_done 返回 True）、决策者表示结束或要求停止。
 
-    点击坐标只允许落在 safe_areas 内（默认不含顶部状态栏与最底部菜单栏，避免进入放弃培育等菜单）。
-    多次无有效答复或步数达到上限时返回，由调用方或主循环继续处理。
+    每次点击都经守卫（guard.py）：点击前重新截图，目标处与决策时的画面相同才检查；默认只允许落在 safe_areas 内
+    （不含顶部状态栏与最底部菜单栏，避免进入放弃培育等菜单），答复给出目标文字 expect 并在目标处读到时可落在其外
+    （仍不可落在顶部状态栏与底部菜单栏）。守卫拒绝三次即停止任务。
+    多次无有效答复或步数达到上限时返回，由调用方或主循环继续处理；决策者答复 stop 时停止任务。
 
     Args:
         is_done: 接收当前截图，返回该画面是否已经结束。
         screen_info: 附加给决策者的画面说明（例如强化/删除）。
+        ocr: 守卫用的识别（测试替身）；默认经 MaaFramework 识别。
 
     Returns:
         bool: 任务停止时返回 False，其余情况返回 True。
     """
-    invalid = 0
+    invalid, refused = 0, 0
     for step in range(max_steps):
         if context.tasker.stopping:
             return False
@@ -199,11 +270,12 @@ def run_interactive(
         if is_done(image):
             return True
         candidates = [
-            {"id": "tap", "label": "点击画面中的一个位置（答复须给出 x、y；只能落在安全区域内）", "box": safe_areas[0]},
+            {"id": "tap", "label": "点击画面中的一个位置（答复须给出 x、y；只能落在安全区域内，或给出目标文字 expect）", "box": safe_areas[0]},
             {"id": "scroll_down", "label": "向下滚动列表", "box": safe_areas[0]},
             {"id": "scroll_up", "label": "向上滚动列表", "box": safe_areas[0]},
             {"id": "wait", "label": "等待画面变化", "box": [0, 0, 0, 0]},
             {"id": "done", "label": "本画面的操作已完成", "box": [0, 0, 0, 0]},
+            {"id": "stop", "label": "停止任务、等人处理（未知画面等）", "box": [0, 0, 0, 0]},
         ]
         chosen = decider.ask(
             kind,
@@ -226,15 +298,33 @@ def run_interactive(
         action = chosen["id"]
         if action == "done":
             return True
+        if action == "stop":
+            return stop_task(context, decider, kind, chosen.get("request_id"), chosen.get("reason") or "决策者要求停止")
         if action == "tap":
             x, y = chosen.get("point") or (None, None)
-            if x is None or not any(ax <= x <= ax + aw and ay <= y <= ay + ah for ax, ay, aw, ah in safe_areas):
+            if x is None:
                 invalid += 1
-                logger.warning(f"{kind}：点击坐标不在安全区域 {chosen.get('point')}")
+                logger.warning(f"{kind}：点击答复没有坐标")
                 if invalid >= 3:
                     return True
                 continue
-            context.tasker.controller.post_click(x, y).wait()
+            result = guarded_tap(
+                context, decider, kind, chosen.get("request_id"), image, (x, y), expect=chosen.get("expect"), safe_areas=safe_areas, ocr=ocr
+            )
+            if result == "area":
+                # 位置不允许（原有规则）：算作无效答复，三次后交还原有流程
+                invalid += 1
+                if invalid >= 3:
+                    return True
+                continue
+            if result == "refused":
+                refused += 1
+                if refused >= GUARD_REFUSALS:
+                    return stop_task(context, decider, kind, chosen.get("request_id"), f"守卫拒绝了 {refused} 次点击")
+                continue
+            if result == "changed":
+                time.sleep(0.5)
+                continue
         elif action in ("scroll_down", "scroll_up"):
             # 两个方向都从 y=800 起手：强化/删除弹窗上半是所选卡的详情，从那里起手的拖动不滚动下方的卡牌网格（约 y 690–1100）
             begin, end = (800, 500) if action == "scroll_down" else (800, 1100)

@@ -8,7 +8,7 @@ from utils import logger
 from produce.battle import ProduceCardsAuto
 from produce.events import ProduceChooseEventAuto, ProduceChooseEventBase, ProduceChooseNIAEventAuto
 from produce.console import policy_name
-from produce.decider import ExternalDecider, run_interactive
+from produce.decider import ExternalDecider, GUARD_REFUSALS, guarded_tap, run_interactive, stop_task
 from produce.options import ProduceKeepDrinkAuto, ProduceChooseWorkAuto, ProduceChooseMirrorAuto, ProduceChooseOptionsAuto
 from produce.rewards import (
     LEGEND_TAKE_BUTTON,
@@ -193,6 +193,10 @@ class ProduceCustomizeExternal(CustomAction):
     MAX_STEPS, LEAVE_STEPS = 40, 15
     STEP_DELAY = 1.5
     SETTLE_S, SETTLE_POLL = 6.0, 0.5
+    # 各按钮处应读到的文字（点击守卫 guard.py 读到才点击）；选项、网格与提示条只查禁止的文字
+    EXPECT = {"finish": "終了", "customize": "カスタマイズ", "execute": "実行", "back": "一覧", "dialog_cancel": "キャンセル", "dialog_confirm": "終了"}
+    # 守卫用的识别（测试替身）；None 时经 MaaFramework 识别
+    ocr = None
 
     def run(self, context, argv):
         decider = ExternalDecider.load()
@@ -200,6 +204,7 @@ class ProduceCustomizeExternal(CustomAction):
             return True
         session_key = f"customize-{time.strftime('%Y%m%d-%H%M%S')}"
         invalid, exiting, leaving, overlays, asked = 0, False, False, 0, 0
+        self._refused, self._decider = 0, decider
         for step in range(self.MAX_STEPS + self.LEAVE_STEPS):
             if context.tasker.stopping:
                 return False
@@ -216,7 +221,8 @@ class ProduceCustomizeExternal(CustomAction):
                 close = self._overlay_close(context, image)
                 if close:
                     logger.warning(f"自定义：关闭盖住特别指导的面板 {close}")
-                    self._click(context, close)
+                    if self._tap(context, image, None, close) == "refused" and self._refused >= GUARD_REFUSALS:
+                        return stop_task(context, decider, "customize", None, f"守卫拒绝了 {self._refused} 次点击")
                     self._settle(context, lambda frame: self._dialog(context, frame) or self.guide_state(context, frame) != "overlay")
                     after = context.tasker.controller.post_screencap().wait().get()
                     if self._dialog(context, after) or self.guide_state(context, after) != "overlay":
@@ -256,8 +262,15 @@ class ProduceCustomizeExternal(CustomAction):
                 logger.warning("自定义：决策步数用完或三次没有有效答复，不再询问，直接离开特别指导")
             chosen = chosen or next(c for c in candidates if c["id"] == fallback)
             action = chosen["id"]
+            if action == "stop":
+                return stop_task(context, decider, "customize", chosen.get("request_id"), chosen.get("reason") or "决策者要求停止")
             if action == "finish":
-                self._click(context, exit_box)
+                tapped = self._tap(context, image, chosen.get("request_id"), exit_box, "finish")
+                if tapped != "tapped":
+                    if self._refused >= GUARD_REFUSALS:
+                        return stop_task(context, decider, "customize", chosen.get("request_id"), f"守卫拒绝了 {self._refused} 次点击")
+                    time.sleep(self.SETTLE_POLL)
+                    continue
                 exiting = True
                 # P 点有剩余时弹出确认框，否则画面直接离开特别指导
                 self._settle(context, lambda frame: self._dialog(context, frame) or self.guide_state(context, frame) == "left")
@@ -271,7 +284,12 @@ class ProduceCustomizeExternal(CustomAction):
                     logger.warning(f"自定义：弹窗已变化（{dialog} → {now}），不点击")
                     time.sleep(self.SETTLE_POLL)
                     continue
-                self._click(context, chosen["box"])
+                tapped = self._tap(context, fresh, chosen.get("request_id"), chosen["box"], action)
+                if tapped != "tapped":
+                    if self._refused >= GUARD_REFUSALS:
+                        return stop_task(context, decider, "customize", chosen.get("request_id"), f"守卫拒绝了 {self._refused} 次点击")
+                    time.sleep(self.SETTLE_POLL)
+                    continue
                 if action == "dialog_confirm":
                     self._settle(context, lambda frame: not self._dialog(context, frame) and self.guide_state(context, frame) == "left")
                 else:
@@ -285,14 +303,18 @@ class ProduceCustomizeExternal(CustomAction):
                     invalid += 1
                     logger.warning(f"自定义：网格坐标无效 {chosen.get('point')}")
                     continue
-                context.tasker.controller.post_click(x, y).wait()
+                tapped = self._tap(context, image, chosen.get("request_id"), None, action, point=(x, y))
             elif action in ("scroll_down", "scroll_up"):
                 begin, end = (900, 700) if action == "scroll_down" else (700, 900)
                 context.tasker.controller.post_swipe(360, begin, 360, end, 500).wait()
+                tapped = "tapped"
             elif action == "wait":
                 time.sleep(1.0)
+                tapped = "tapped"
             else:
-                self._click(context, chosen["box"])
+                tapped = self._tap(context, image, chosen.get("request_id"), chosen["box"], action)
+            if tapped == "refused" and self._refused >= GUARD_REFUSALS:
+                return stop_task(context, decider, "customize", chosen.get("request_id"), f"守卫拒绝了 {self._refused} 次点击")
             time.sleep(self.STEP_DELAY)
         logger.warning("自定义：未能离开特别指导，交还主循环")
         return True
@@ -313,6 +335,7 @@ class ProduceCustomizeExternal(CustomAction):
             {"id": "execute", "label": "実行する（确认执行，消耗 P 点）", "box": self.BUTTONS["execute"]},
             {"id": "back", "label": "一覧に戻る（取消并返回列表）", "box": self.BUTTONS["back"]},
             {"id": "wait", "label": "等待画面变化", "box": [0, 0, 0, 0]},
+            {"id": "stop", "label": "停止任务、等人处理（未知画面等）", "box": [0, 0, 0, 0]},
         ]
         if exit_box:
             return candidates + [{"id": "finish", "label": "结束特别指导（按「終了」；P 点有剩余时游戏会弹出确认框）", "box": list(exit_box)}]
@@ -325,7 +348,10 @@ class ProduceCustomizeExternal(CustomAction):
         candidates = [{"id": "dialog_cancel", "label": "弹窗左侧的「キャンセル」（关闭弹窗，例如误开的 P 饮料详情）", "box": list(cancel)}]
         if confirmable:
             candidates.append({"id": "dialog_confirm", "label": "弹窗右侧的按钮（确认结束特别指导）", "box": [720 - x - w, y, w, h]})
-        return candidates + [{"id": "wait", "label": "等待画面变化", "box": [0, 0, 0, 0]}]
+        return candidates + [
+            {"id": "wait", "label": "等待画面变化", "box": [0, 0, 0, 0]},
+            {"id": "stop", "label": "停止任务、等人处理（未知画面等）", "box": [0, 0, 0, 0]},
+        ]
 
     def _drink_detail(self, context, image):
         """弹窗是 P 饮料详情（标题「Pドリンク詳細」）。"""
@@ -361,10 +387,20 @@ class ProduceCustomizeExternal(CustomAction):
         detail = context.run_recognition("ProduceGuideExit", image)
         return list(detail.box) if detail and detail.hit else None
 
-    @staticmethod
-    def _click(context, box):
-        bx, by, bw, bh = box
-        context.tasker.controller.post_click(bx + bw // 2, by + bh // 2).wait()
+    def _tap(self, context, image, request_id, box, action=None, point=None):
+        """
+        经守卫点击框的中心（或 point）：按钮处须读到 EXPECT 中的文字，其余只查禁止的文字；返回 guarded_tap 的结果。
+        守卫按文字拒绝时累计次数（达到 GUARD_REFUSALS 由调用方停止任务）。
+        """
+        if point is None:
+            bx, by, bw, bh = box
+            point = (bx + bw // 2, by + bh // 2)
+        result = guarded_tap(
+            context, getattr(self, "_decider", None), "customize", request_id, image, point, box=box, expect=self.EXPECT.get(action), ocr=self.ocr
+        )
+        if result == "refused":
+            self._refused = getattr(self, "_refused", 0) + 1
+        return result
 
     def _settle(self, context, until):
         """点击后等画面变化：until(截图) 为真或超过 SETTLE_S 秒为止。"""

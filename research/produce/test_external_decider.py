@@ -49,7 +49,9 @@ class FakeController:
 
 def fake_context(stopping=False):
     controller = FakeController()
-    return SimpleNamespace(tasker=SimpleNamespace(controller=controller, stopping=stopping)), controller
+    # 守卫经 run_recognition 读文字：替身读不到任何文字
+    context = SimpleNamespace(tasker=SimpleNamespace(controller=controller, stopping=stopping), run_recognition=lambda *args, **kwargs: None)
+    return context, controller
 
 
 class ScriptedDecider:
@@ -65,7 +67,14 @@ class ScriptedDecider:
         if answer is None:
             return None
         chosen = next(c for c in candidates if c["id"] == answer["id"])
-        return {**chosen, **({"point": answer["point"]} if "point" in answer else {})}
+        extra = {key: answer[key] for key in ("point", "expect", "reason") if key in answer}
+        return {**chosen, **extra, "request_id": f"r{len(self.requests)}"}
+
+    def record_guard(self, request_id, point, why, texts):
+        self.guarded = getattr(self, "guarded", []) + [(request_id, tuple(point), why)]
+
+    def record_stop(self, request_id, kind, reason):
+        self.stopped = (request_id, kind, reason)
 
 
 class InteractiveLoopTest(unittest.TestCase):
@@ -140,6 +149,7 @@ class CustomizeLoopTest(unittest.TestCase):
 
         def __init__(self, answers):
             self.answers, self.requests, self.steps = list(answers), [], []
+            self.guarded, self.stopped = [], None
 
         def ask(self, kind, image, candidates, **kwargs):
             self.requests.append(([c["id"] for c in candidates], kwargs.get("fallback")))
@@ -147,6 +157,12 @@ class CustomizeLoopTest(unittest.TestCase):
             answer = self.answers.pop(0) if self.answers else None
             answer = answer() if callable(answer) else answer
             return next((c for c in candidates if c["id"] == answer), None)
+
+        def record_guard(self, request_id, point, why, texts):
+            self.guarded.append((request_id, tuple(point), why))
+
+        def record_stop(self, request_id, kind, reason):
+            self.stopped = (request_id, kind, reason)
 
     def run_customize(self, answers, screen="menu", confirm_on_exit=True, exit_visible=True, misses=0, **attrs):
         game = self.game = {"screen": screen, "misses": misses}
@@ -187,6 +203,23 @@ class CustomizeLoopTest(unittest.TestCase):
 
         action._overlay_close = overlay_close
         action._drink_detail = lambda ctx, image: game["screen"] == "drink_popup"
+        # 守卫读到的文字：按当前画面，目标区域中心所在按钮的文字（画面带不读到任何文字）
+        buttons = produce_actions.ProduceCustomizeExternal.BUTTONS
+        labels = {
+            "menu": [(self.EXIT, "X終了"), (buttons["customize"], "カスタマイズ"), (buttons["execute"], "実行する"), (buttons["back"], "一覧に戻る")],
+            "exit_dialog": [(self.CANCEL, "×キャンセル"), (self.CONFIRM, "終了する")],
+            "drink_popup": [(self.CANCEL, "×キャンセル"), (self.CONFIRM, "使う")],
+        }
+
+        def ocr(image, roi):
+            cx, cy = roi[0] + roi[2] / 2, roi[1] + roi[3] / 2
+            return [
+                {"text": text, "confidence": 1.0, "box": list(box)}
+                for box, text in labels.get(game["screen"], [])
+                if roi[3] < 300 and inside(box, cx, cy)
+            ]
+
+        action.ocr = ocr
         action._exit_button = lambda ctx, image: list(self.EXIT) if exit_visible and game["screen"] == "menu" else None
         action._menu_options = lambda ctx, image: []
         decider = self.decider = self.Decider(answers)
@@ -203,7 +236,7 @@ class CustomizeLoopTest(unittest.TestCase):
         self.assertTrue(result)
         self.assertEqual(game["screen"], "left")
         self.assertEqual(clicks, [(646, 979), (504, 1160)])
-        self.assertEqual(requests[1], (["dialog_cancel", "dialog_confirm", "wait"], "dialog_confirm"))
+        self.assertEqual(requests[1], (["dialog_cancel", "dialog_confirm", "wait", "stop"], "dialog_confirm"))
 
     def test_leaving_without_a_confirmation(self):
         result, game, clicks, requests = self.run_customize(["finish"], confirm_on_exit=False)
@@ -215,7 +248,7 @@ class CustomizeLoopTest(unittest.TestCase):
         self.assertTrue(result)
         self.assertEqual(clicks, [(215, 1160), (646, 979), (504, 1160)])
         # P 饮料详情只能关闭：右侧是「使う」，不提供
-        self.assertEqual(requests[0], (["dialog_cancel", "wait"], "dialog_cancel"))
+        self.assertEqual(requests[0], (["dialog_cancel", "wait", "stop"], "dialog_cancel"))
 
     def test_no_answer_closes_a_popup_then_leaves(self):
         # 没按过「終了」时弹窗按 fallback 关闭；按过之后确认
@@ -281,7 +314,7 @@ class CustomizeLoopTest(unittest.TestCase):
         result, game, clicks, requests = self.run_customize(["finish", becomes_drink_detail, None, None, None])
         self.assertTrue(result)
         self.assertEqual(clicks, [(646, 979), (215, 1160), (646, 979), (504, 1160)])
-        self.assertEqual(requests[2], (["dialog_cancel", "wait"], "dialog_cancel"))
+        self.assertEqual(requests[2], (["dialog_cancel", "wait", "stop"], "dialog_cancel"))
 
     def test_an_unclosable_panel_stops_the_task_after_three_rounds(self):
         # 每轮交还主循环后主循环会立刻再进来：第三轮仍关不掉就让任务失败，等人处理
