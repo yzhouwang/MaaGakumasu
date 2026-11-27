@@ -680,7 +680,8 @@ class Decider:
             mode = {"protocol": "no-llm-v1", "strict": True, "stop_after": self.args.stop_after, "pid": os.getpid(), "at": time.time()}
             write_atomic(self.mailbox / "mode.json", mode)
         print(
-            f"监视信箱 {self.mailbox}（模型 {self.args.model}，Agent 等待 {self.agent_timeout:.0f} 秒{'，dry-run' if self.args.dry_run else ''}）",
+            f"监视信箱 {self.mailbox}（{'不问模型（--no-llm）' if getattr(self.args, 'no_llm', False) else f'模型 {self.args.model}'}，"
+            f"Agent 等待 {self.agent_timeout:.0f} 秒{'，dry-run' if self.args.dry_run else ''}）",
             flush=True,
         )
         while True:
