@@ -229,3 +229,39 @@ class MirrorThresholdTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DealingFrameTest(unittest.TestCase):
+    """发牌中的画面（只有饮料，没有手牌、不可用的牌与跳过按钮）不问外部决策者，重新截图；连续多帧仍如此才照常询问。"""
+
+    def setUp(self):
+        self.asked = []
+        decider = SimpleNamespace(ask=lambda kind, image, candidates, **kw: self.asked.append([c["id"] for c in candidates]) or candidates[0])
+        self.decider = decider
+        self.handler = ProduceCardsAuto()
+        self.handler._play_a_card = lambda *a, **k: None
+        self.handler._begin_decision = self.handler._finish_decision = lambda *a, **k: None
+        self.handler._wait_until_playable = lambda *a, **k: True
+
+    def context(self, skip=False):
+        drinks = SimpleNamespace(hit=True, filtered_results=[detection("drink", 0.9, [26, 1165, 70, 70]), detection("drink", 0.9, [111, 1165, 70, 70])])
+        skip_hit = SimpleNamespace(hit=skip, best_result=detection("skip", 0.9, [600, 1100, 80, 60]))
+        hits = {"ProduceCheckDrinkButton": drinks, "ProduceRecognitionSkipRound": skip_hit}
+        return SimpleNamespace(run_recognition=lambda name, image: hits[name], run_task=lambda *a, **k: None, tasker=SimpleNamespace(stopping=False))
+
+    def test_a_dealing_frame_is_not_asked_until_the_cap(self):
+        for _ in range(ProduceCardsAuto.HAND_WAIT_FRAMES):
+            self.assertTrue(self.handler._decide_externally(self.context(), self.decider, None, [], None, "b"))
+        self.assertEqual(self.asked, [])
+        self.handler._decide_externally(self.context(), self.decider, None, [], None, "b")
+        self.assertEqual(self.asked, [["drink_0", "drink_1"]])
+
+    def test_a_hand_of_unplayable_cards_or_a_skip_button_is_asked(self):
+        self.handler._decide_externally(self.context(skip=True), self.decider, None, [], None, "b")
+        self.handler._decide_externally(self.context(), self.decider, None, [detection("useless", 0.9, [100, 900, 120, 160])], None, "b")
+        self.assertEqual(self.asked, [["drink_0", "drink_1", "skip"], ["drink_0", "drink_1"]])
+
+    def test_a_frame_with_cards_resets_the_count(self):
+        self.handler._decide_externally(self.context(), self.decider, None, [], None, "b")
+        self.handler._decide_externally(self.context(), self.decider, None, [detection("cards", 0.9, [100, 900, 120, 160])], None, "b")
+        self.assertEqual(self.handler._hand_waits, 0)

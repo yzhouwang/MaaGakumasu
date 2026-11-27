@@ -41,6 +41,8 @@ class ProduceCardsAuto(CustomAction):
     # 阈值常量
     CLICK_DELAY = 0.3
     TIME_OUT = 15.0
+    # 发牌中的画面（手牌、不可用的牌与跳过按钮都不在，只有饮料）最多重新截图的次数，之后照常询问
+    HAND_WAIT_FRAMES = 20
 
     # 卡牌Y轴位置边界（超出范围视为识别异常，不点击）
     CARD_Y_MIN = 840
@@ -55,6 +57,7 @@ class ProduceCardsAuto(CustomAction):
         self._battle_id = None
         self._last_wait_image = None
         self._frame_observed_at_ns = None
+        self._hand_waits = 0
 
     def run(
         self,
@@ -328,8 +331,17 @@ class ProduceCardsAuto(CustomAction):
         if len(candidates) <= 1:
             return False
 
-        fallback = next((item["id"] for item in candidates if fallback_box is not None and item["box"] == [int(v) for v in fallback_box]), None)
         unplayable = [[int(value) for value in result.box] for result in results if result.label == "useless"]
+        if not unplayable and not any(item["id"].startswith("card_") or item["id"] == "skip" for item in candidates):
+            # 发牌中：手牌、不可用的牌与跳过按钮都不在画面上，只有饮料（存档 2,975 个出牌请求中的 2 个，GHL 读不出手牌而跳过，
+            # --no-llm 时因此停止）。不问，重新截图；连续 HAND_WAIT_FRAMES 帧仍如此才照常询问。
+            self._hand_waits += 1
+            if self._hand_waits <= self.HAND_WAIT_FRAMES:
+                self._record("battle_hand_not_on_screen", image, waits=self._hand_waits, candidates=[item["id"] for item in candidates])
+                return True
+        self._hand_waits = 0
+
+        fallback = next((item["id"] for item in candidates if fallback_box is not None and item["box"] == [int(v) for v in fallback_box]), None)
         chosen = decider.ask(
             "battle", image, candidates, fallback=fallback,
             state={"unplayable_card_boxes": unplayable},
