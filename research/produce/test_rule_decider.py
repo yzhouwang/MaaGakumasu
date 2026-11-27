@@ -229,6 +229,13 @@ class DrinkKeepTest(unittest.TestCase):
         self.assertEqual(d.step("drink_keep", {"screen": "keep", "rows": top, "keep": [351, 1143, 58, 33], "left": 0, "cut": True}, DRINK)["choice"], "scroll_down")
         self.assertEqual(d.step("drink_keep", {"screen": "keep", "rows": bottom, "keep": [351, 1143, 58, 33], "left": 0, "cut": False}, DRINK)["choice"], "stop")
 
+    def test_the_window_closing_before_keep_is_a_stop_not_done(self):
+        # 只有「残す」能关掉窗口：没有发出「残す」就读到已离开（读错或意外），停下等人
+        d = Driver(self)
+        self.answer_row(d)
+        self.assertEqual(d.step("drink_keep", self.reading([False, True, True, True], left=0), DRINK)["choice"], "toggle_0")
+        self.assertEqual(d.step("drink_keep", {"screen": "left"}, DRINK)["choice"], "stop")
+
     def test_an_answer_that_does_not_cover_the_rows_stops(self):
         d = Driver(self)
         self.answer_row(d, names=self.names[:3])

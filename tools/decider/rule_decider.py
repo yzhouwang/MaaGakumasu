@@ -382,7 +382,8 @@ class RuleDecider:
             if visit.seen and visit.exit == "dispatched":
                 return {"choice": "done", "reason": "the drink-keep window closed after 残す"}
             if visit.seen and screen == "left":
-                return {"choice": "done", "reason": "the drink-keep window closed"}
+                # 只有「残す」能关掉这个窗口：没有发出「残す」就读到已离开，是读错或别的意外，停下等人（不算完成）
+                return stop("the drink-keep window read as closed before 残す was sent; stopped for a person")
             return wait(f"drink keep: {screen}")
         visit.seen = True
         rows = reading["rows"]
