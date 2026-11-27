@@ -23,6 +23,7 @@ Agent 每次行动之后写回执（receipts/<请求 id>.json）：决策者据�
 停止（stop）：上限、无进展、未知画面过多、付费列表等；Agent 落下停止闩、让任务结束，等人处理。
 """
 
+import collections
 import json
 import unicodedata
 import time
@@ -562,6 +563,17 @@ class RuleDecider:
                     ticked.setdefault(offset + index, bool(row.get("ticked")))
         order = sorted(range(len(merged)), key=lambda index: (-values[names[index]], 0 if ticked.get(index) else 1, index))
         keep = set(order[:capacity])
+        if policy == "B1v2":
+            # B1v2 的规则（运行的 deck 选项不含饮料时，NO_LLM.md §20.3）：每收到一瓶扔掉稀有度最低的，同稀有度扔持有最久的。
+            # 合起来就是按稀有度、再按新旧（持有的各行自上而下，然后收到的各行自上而下）保留前 capacity 瓶；
+            # 同一种饮料的几瓶仍先保留已勾选的那瓶
+            age = {index: n for n, index in enumerate([i for i, row in enumerate(merged) if row.get("section") == "held"] + [i for i, row in enumerate(merged) if row.get("section") != "held"])}
+            want = collections.Counter(names[index] for index in sorted(range(len(merged)), key=lambda index: (-values[names[index]], -age[index]))[:capacity])
+            keep = set()
+            for index in sorted(range(len(merged)), key=lambda index: (0 if ticked.get(index) else 1, index)):
+                if want[names[index]] > 0:
+                    keep.add(index)
+                    want[names[index]] -= 1
         return [index in keep for index in range(len(merged))], f"GHL {policy}: keep {', '.join(names[index] for index in sorted(keep))}"
 
     # ---------------------------------------------------------------- 卡牌编辑（L0）

@@ -176,6 +176,19 @@ class DrinkKeepTest(unittest.TestCase):
         self.assertEqual((third["choice"], third["expect"]), ("keep", "残す"))
         self.assertEqual(d.step("drink_keep", {"screen": "left"}, DRINK)["choice"], "done")
 
+    def test_b1v2_keeps_by_rarity_then_the_latest_as_its_overflow_rule(self):
+        # 运行的 deck 选项不含饮料时 GHL 按 B1v2 作答（价值 = 稀有度的次序）。同稀有度时 B1v2 扔掉持有最久的：
+        # 收到的咖啡与持有的红茶同为 R，扔红茶（持有的最上一行），不按「已勾选优先」扔咖啡
+        d = Driver(self)
+        self.answer_row(d, policy="B1v2", values={"ホットコーヒー": 0, "ルイボスティー": 0, "初星ホエイプロテイン": 1, "ブーストエキス": 1})
+        first = d.step("drink_keep", self.reading([False, True, True, True], left=0), DRINK)
+        self.assertEqual(first["choice"], "toggle_0")
+        self.assertIn("keep ホットコーヒー, 初星ホエイプロテイン, ブーストエキス", d.decider.visit.drinks["why"])
+        # 同一种饮料的几瓶：按 B1v2 该留几瓶就留几瓶，先留已勾选的那瓶（不多点）
+        d = Driver(self)
+        self.answer_row(d, policy="B1v2", names=["ルイボスティー", "ルイボスティー", "初星ホエイプロテイン", "ブーストエキス"], values={"ルイボスティー": 0, "初星ホエイプロテイン": 1, "ブーストエキス": 1})
+        self.assertEqual(d.step("drink_keep", self.reading([False, True, True, True], left=0), DRINK)["choice"], "keep")
+
     def test_without_an_answer_only_complete_initial_ticks_are_kept(self):
         d = Driver(self)
         self.assertEqual(d.step("drink_keep", self.reading([False, True, True, True]), DRINK)["choice"], "wait")
