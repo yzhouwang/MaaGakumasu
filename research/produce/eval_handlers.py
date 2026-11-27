@@ -250,7 +250,8 @@ def judge(case, mailbox, work, inputs, status, elapsed, stop):
     consumed = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in (mailbox / "consumed").glob("*.json")}
     receipts = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in (mailbox / "receipts").glob("*.json")}
     requests = sorted(p.stem for p in (mailbox / "requests").glob("*.json"))
-    log = (work / "decider.log").read_text(encoding="utf-8", errors="replace")
+    # 输出目录的路径（例如 /private/tmp/claude-501/...）不算提到 claude：去掉工作目录再查
+    log = (work / "decider.log").read_text(encoding="utf-8", errors="replace").replace(str(work), "<work>").replace(str(mailbox), "<mailbox>")
     problems = []
     sources = defaultdict(int)
     for rid in requests:
