@@ -118,6 +118,16 @@ class ConsultTest(unittest.TestCase):
         self.assertEqual(d.step("consult", {"screen": "left", "label": "中間まで"})["choice"], "done")
 
 
+class StopAfterTest(unittest.TestCase):
+    def test_the_supervised_visit_stops_at_its_verified_exit(self):
+        d = Driver(self)
+        d.decider.stop_after = "consult"
+        d.step("consult", {"screen": "main", "label": "相談", "exit": EXIT})
+        answer = d.step("consult", {"screen": "left", "label": "中間まで"})
+        self.assertEqual(answer["choice"], "stop")
+        self.assertIn("--stop-after consult", answer["reason"])
+
+
 class CustomizeTest(unittest.TestCase):
     def ids(self, *names):
         return [{"id": name} for name in names]
@@ -199,6 +209,22 @@ class DrinkKeepTest(unittest.TestCase):
         fifth = d.step("drink_keep", {"screen": "keep", "rows": top_done, "keep": [351, 1143, 58, 33], "left": 0, "cut": True}, DRINK)
         self.assertEqual(fifth["choice"], "keep")
 
+    def test_a_partial_edit_never_passes_for_the_original(self):
+        # 切换过一个勾选框之后（回执为已发出），即使画面又像初始勾选，GHL 不答时也不按默认保留
+        d = Driver(self)
+        d.decider.visit_for({"kind": "drink_keep", "id": "r000", "context": {"session_key": "s1"}})
+        d.decider.visit.drinks = {"merged": None, "views": [], "target": None, "why": None, "ticks": None, "mutated": True}
+        d.decider.clock = lambda: 10_000.0
+        d.decider.last_kind = "drink_keep"
+        self.assertEqual(d.step("drink_keep", self.reading([False, True, True, True]), DRINK)["choice"], "stop")
+
+    def test_repeated_texts_across_a_scroll_stop(self):
+        d = Driver(self)
+        top = drink_rows(("received", False, "集中+3"), ("held", True, "集中+3"), ("held", True, "集中+3"))
+        bottom = drink_rows(("held", True, "集中+3"), ("held", True, "集中+3"), ("held", True, "パラメータ+10"))
+        self.assertEqual(d.step("drink_keep", {"screen": "keep", "rows": top, "keep": [351, 1143, 58, 33], "left": 0, "cut": True}, DRINK)["choice"], "scroll_down")
+        self.assertEqual(d.step("drink_keep", {"screen": "keep", "rows": bottom, "keep": [351, 1143, 58, 33], "left": 0, "cut": False}, DRINK)["choice"], "stop")
+
     def test_an_answer_that_does_not_cover_the_rows_stops(self):
         d = Driver(self)
         self.answer_row(d, names=self.names[:3])
@@ -264,8 +290,10 @@ class NoLlmDeciderTest(unittest.TestCase):
         request = {"kind": "consult", "frame": "frames/q.png", "candidates": TAP, "fallback": "wait", "context": {"session_key": "s", "step": 0}}
         response = self.handle(decider, "q", request)
         self.assertEqual((response["choice"], response["source"], response["expect"], response["strict"]), ("tap", "rule", "終了", True))
-        decider.rule.answer.return_value = {"choice": "execute", "reason": "x"}
-        self.assertEqual(self.handle(decider, "q2", request)["source"], "fallback")
+        # 旧协议的请求没有规则要的候选：答 wait 并记下想要的动作（不算 fallback）
+        decider.rule.answer.return_value = {"choice": "keep", "reason": "x"}
+        response = self.handle(decider, "q2", request)
+        self.assertEqual((response["choice"], response["source"], response["wanted"], response["unrepresentable"]), ("wait", "rule", "keep", True))
         # 其余种类的请求告诉规则决策者（判断访问是否连续）
         self.handle(decider, "b1", self.battle)
         decider.rule.observe.assert_called()

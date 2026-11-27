@@ -101,6 +101,11 @@ def align(top, bottom):
     return 0
 
 
+def ambiguous(top, bottom, overlap):
+    """重叠部分对齐得不唯一：另有别的重叠行数也能对上（重复的文字），无法确定两次读到的是哪几行。"""
+    return any(k != overlap and all(same_row(a, b) for a, b in zip(top[-k:], bottom[:k])) for k in range(1, min(len(top), len(bottom)) + 1))
+
+
 def locate(merged, rows):
     """画面上的行在合并列表中的起点（与 merged 连续对应），对不上为 None。"""
     for offset in range(0, len(merged) - len(rows) + 1):
@@ -118,8 +123,10 @@ class RuleDecider:
         clock: 当前时间（测试替身）。
     """
 
-    def __init__(self, mailbox, ocr, read_image, clock=time.time):
+    def __init__(self, mailbox, ocr, read_image, clock=time.time, stop_after=None):
         self.mailbox = Path(mailbox)
+        # --stop-after：该种访问确认离开时答 stop（受监督的单次访问在其离开处停下）
+        self.stop_after = stop_after
         self.ocr = ocr
         self.read_image = read_image
         self.clock = clock
@@ -194,9 +201,12 @@ class RuleDecider:
         dispatched = False
         if visit.last and visit.last.get("request_id") != request["id"]:
             receipt = self.receipt(visit.last["request_id"])
+            # claimed 而没有最终回执：不可撤回的输入可能已发出，按已发出处理（之后只观察）
             dispatched = bool(receipt and receipt.get("dispatched"))
             if dispatched and visit.last.get("marks_exit"):
                 visit.exit = "dispatched"
+            if dispatched and str(visit.last.get("choice", "")).startswith("toggle_") and visit.drinks is not None:
+                visit.drinks["mutated"] = True
         before = json.dumps({k: v for k, v in visit.dump().items() if k not in ("steps", "idle", "log", "last")}, sort_keys=True, ensure_ascii=False)
         try:
             reading = visit_screens.read_visit(kind, self.read_image(self.mailbox / request["frame"]), self.ocr)
@@ -214,6 +224,8 @@ class RuleDecider:
                 answer = stop(f"the visit used its {limit_steps} steps")
             elif elapsed > limit_seconds:
                 answer = stop(f"the visit took {elapsed:.0f} s, over {limit_seconds} s")
+        if answer["choice"] == "done" and self.stop_after == kind:
+            answer = stop(f"--stop-after {kind}: the visit ended ({answer['reason']}); stopped as asked")
         step = (request.get("context") or {}).get("step")
         visit.log.append(f"{step}:{reading.get('screen')}->{answer['choice']}")
         visit.last = {"request_id": request["id"], "choice": answer["choice"], "marks_exit": bool(answer.pop("_exit", False))}
@@ -245,7 +257,8 @@ class RuleDecider:
         if not visit.seen:
             if screen in ("story", "popup") and visit.nudges < NUDGES:
                 visit.nudges += 1
-                return tap(None, f"{screen} before the 相談: tap a neutral point", point=NEUTRAL)
+                checks = [{"roi": [0, 1150, 720, 90], "any": ["SKIP", "AUTO", "ログ"]}] if screen == "story" else [{"roi": [60, 760, 600, 340], "any": ["獲得", "ターン"]}]
+                return tap(None, f"{screen} before the 相談: tap a neutral point", checks=checks, point=NEUTRAL)
             if screen in ("left", "transition", "unknown", "story", "popup"):
                 return wait("the 相談 is not on screen yet")
         if screen == "main":
@@ -310,7 +323,7 @@ class RuleDecider:
         visit.seen = True
         rows = reading["rows"]
         title = [{"roi": [0, 70, 720, 330], "text": "所持上限"}]
-        st = visit.drinks or {"merged": None, "views": [], "target": None, "why": None, "ticks": None}
+        st = visit.drinks or {"merged": None, "views": [], "target": None, "why": None, "ticks": None, "mutated": False}
         visit.drinks = st
         if not rows:
             return wait("no check box read")
@@ -322,6 +335,8 @@ class RuleDecider:
             if st["views"]:
                 top = st["views"][0]["rows"]
                 overlap = align(top, rows)
+                if overlap and ambiguous(top, rows, overlap):
+                    return stop("drink keep: the rows before and after the scroll cannot be told apart (repeated texts)")
                 st["merged"] = [{"section": row["section"], "text": row["text"]} for row in top] + [{"section": row["section"], "text": row["text"]} for row in rows[overlap:]]
                 st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows]})
             else:
@@ -346,7 +361,7 @@ class RuleDecider:
         if target is None:
             # GHL 没有答复：只在游戏的初始勾选完整时保留（手持的全部勾选、收到的不勾选、あと0個、一屏读全）
             complete = (
-                reading.get("left") == 0 and len(st["views"]) == 1 and not reading.get("cut")
+                not st["mutated"] and reading.get("left") == 0 and len(st["views"]) == 1 and not reading.get("cut")
                 and all(row["ticked"] == (row["section"] == "held") for row in rows) and any(row["section"] == "held" for row in rows)
             )
             if complete and "keep" in ids:
@@ -359,7 +374,7 @@ class RuleDecider:
                 candidate = f"toggle_{index}"
                 if candidate not in ids:
                     return stop(f"drink keep: check box {index + 1} is not offered")
-                return {"choice": candidate, "reason": f"{'tick' if target[offset + index] else 'untick'} {row['text'][:24]}", "checks": title}
+                return {"choice": candidate, "reason": f"{'tick' if target[offset + index] else 'untick'} {row['text'][:24]}", "checks": title, "ticked": row["ticked"]}
         hidden = [m for m in range(len(merged)) if not offset <= m < offset + len(rows) and st["ticks"][m] != target[m]]
         if hidden:
             return {"choice": "scroll_down" if hidden[0] >= offset + len(rows) else "scroll_up", "reason": "a row to change is off screen", "checks": title}

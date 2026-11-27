@@ -12,7 +12,9 @@
 import unicodedata
 from collections import namedtuple
 
-FORBIDDEN = ("ジュエル", "購入", "課金", "有償", "破棄", "リタイア")
+FORBIDDEN = ("ジュエル", "購入", "課金", "有償", "破棄", "捨てる", "リタイア")
+# 目标文字须在包含点击点的文字框中（框向外放宽的像素：按钮比其文字宽、高）
+EXPECT_MARGIN = (60, 30)
 SAFE_BUTTONS = ("キャンセル", "閉じる")
 # 画面带：顶部状态栏以下、底部菜单栏以上（危险弹窗的文字都在其中）
 SCREEN_BAND = [0, 90, 720, 1110]
@@ -91,20 +93,29 @@ def check(ocr, image, point, *, box=None, expect=None, safe_areas=None, checks=N
         return Verdict(False, f"({x}, {y}) 在顶部状态栏或底部菜单栏", texts, True)
     if safe_areas is not None and not in_areas(point, safe_areas) and not expect:
         return Verdict(False, f"({x}, {y}) 不在安全区域，且没有给出目标文字", texts, True)
-    target = [item["text"] for item in ocr(image, target_roi(point, box)) if item["confidence"] >= CONFIDENCE]
+    items = [item for item in ocr(image, target_roi(point, box)) if item["confidence"] >= CONFIDENCE]
+    target = [item["text"] for item in items]
     texts["target"] = target
     joined = "".join(target)
     hit = next((word for word in FORBIDDEN if word in joined), None)
     if hit:
         return Verdict(False, f"目标处有「{hit}」", texts, False)
-    if expect and normalize(expect) not in joined:
-        return Verdict(False, f"目标处读不到「{expect}」（读到 {target}）", texts, False)
+    if expect:
+        want = normalize(expect)
+        holders = [item for item in items if want in normalize(item["text"])]
+        if not holders:
+            return Verdict(False, f"目标处读不到「{expect}」（读到 {target}）", texts, False)
+        mx, my = EXPECT_MARGIN
+        if not any(b[0] - mx <= x <= b[0] + b[2] + mx and b[1] - my <= y <= b[1] + b[3] + my for b in (item["box"] for item in holders)):
+            return Verdict(False, f"「{expect}」不在点击点处（{[item['box'] for item in holders]}）", texts, False)
     for item in checks or []:
-        roi, want = item.get("roi"), normalize(item.get("text"))
+        roi = item.get("roi")
+        wants = [normalize(text) for text in (item.get("any") or [item.get("text")]) if text]
         found = "".join(entry["text"] for entry in ocr(image, clip_roi(roi)) if entry["confidence"] >= CONFIDENCE) if roi else ""
         texts.setdefault("checks", []).append(found)
-        if not want or want not in normalize(found).replace(" ", ""):
-            return Verdict(False, f"画面上读不到「{item.get('text')}」（{roi} 读到「{found}」）", texts, False)
+        seen = normalize(found).replace(" ", "").upper()
+        if not wants or not any(want.upper() in seen for want in wants):
+            return Verdict(False, f"画面上读不到「{'／'.join(wants)}」（{roi} 读到「{found}」）", texts, False)
     screen = [item["text"] for item in ocr(image, SCREEN_BAND) if item["confidence"] >= CONFIDENCE]
     texts["screen"] = screen
     danger = next((word for word in FORBIDDEN + DANGEROUS_DIALOGS if word in "".join(screen)), None)

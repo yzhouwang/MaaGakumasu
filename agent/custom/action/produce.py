@@ -132,7 +132,7 @@ class ProduceDeckEditExternal(CustomAction):
         if not finished:
             return False
         if deck_edit_type(context, context.tasker.controller.post_screencap().wait().get()):
-            if LAST_LOOP["strict"]:
+            if LAST_LOOP["strict"] or getattr(decider, "strict", False):
                 # 规则决策者（--no-llm）不用固定位置的流程：决策者说完成而画面仍是卡牌编辑，停止任务等人处理
                 return stop_task(context, decider, "deck_edit", None, "卡牌编辑画面仍在，决策者却已答完成")
             logger.info("卡牌编辑未由决策者完成，改用原有流程")
@@ -206,7 +206,9 @@ class ProduceCustomizeExternal(CustomAction):
         if not decider:
             return True
         session_key = f"customize-{time.strftime('%Y%m%d-%H%M%S')}"
-        invalid, exiting, leaving, overlays, asked, strict = 0, False, False, 0, 0, False
+        invalid, exiting, leaving, overlays, asked = 0, False, False, 0, 0
+        # 严格模式（规则决策者）从访问一开始就生效：没有有效答复时不执行 fallback，上限时停止任务
+        strict = bool(getattr(decider, "strict", False))
         self._refused, self._decider = 0, decider
         for step in range(self.MAX_STEPS + self.LEAVE_STEPS):
             if context.tasker.stopping or STOP["latched"]:

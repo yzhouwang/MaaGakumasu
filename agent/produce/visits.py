@@ -79,7 +79,9 @@ def run_drink_keep(context, decider, *, is_closed, ocr, session_key, max_steps=3
     Returns:
         bool | None: 完成为 True，任务停止为 False；非严格模式下未完成为 None（由调用方改用原有逻辑）。
     """
-    invalid, refused, strict = 0, 0, False
+    invalid, refused = 0, 0
+    # 严格模式（规则决策者）从一开始就生效：只在决策者答 done 时结束，不交还原有逻辑
+    strict = bool(getattr(decider, "strict", False))
     for step in range(max_steps):
         if context.tasker.stopping or STOP["latched"]:
             return False
@@ -110,9 +112,14 @@ def run_drink_keep(context, decider, *, is_closed, ocr, session_key, max_steps=3
         if action.startswith("toggle_") or action == "keep":
             box = chosen["box"]
             point = (box[0] + box[2] // 2, box[1] + box[3] // 2)
+            state = None
+            if action.startswith("toggle_") and isinstance(chosen.get("ticked"), bool):
+                # 答复给出该勾选框此刻应有的状态：新截图上已不是这个状态（例如上一次切换已生效）就不再切换
+                want_y, want = box[1] + box[3] // 2, chosen["ticked"]
+                state = lambda frame: any(abs(y - want_y) <= 12 and ticked == want for y, ticked in check_boxes(frame))
             result = guarded_tap(
                 context, decider, "drink_keep", request_id, image, point, box=box, expect="残す" if action == "keep" else None,
-                ocr=ocr, checks=chosen.get("checks"), choice=action,
+                ocr=ocr, checks=chosen.get("checks"), choice=action, state=state,
             )
         elif action in ("scroll_down", "scroll_up"):
             begin, end = SCROLL_DOWN if action == "scroll_down" else SCROLL_UP

@@ -60,11 +60,29 @@ class ExternalDecider:
     _cached = None
     _cached_mtime = None
 
+    # 严格模式（规则决策者，--no-llm）下等一个答复的上限（秒）：规则决策者一两秒内作答，久等即异常
+    STRICT_TIMEOUT = 90.0
+
     def __init__(self, config: dict):
         self.kinds = set(config.get("kinds", ["battle", "week"]))
         self.timeout = float(config.get("timeout_s", 600))
         self.mailbox = ROOT / config.get("mailbox", "debug/decider/mailbox")
         self.session = _next_session(self.mailbox)
+
+    @property
+    def strict(self) -> bool:
+        """
+        严格模式：外部决策者以 --no-llm 启动时在信箱写下 mode.json（strict 为 true）。严格模式下各交互画面的处理不执行原有的
+        fallback、不交还原有流程，consumed 在行动之后才写（GHL 的 docs/maagakumasu/NO_LLM.md §11）。
+        """
+        try:
+            return json.loads((self.mailbox / "mode.json").read_text(encoding="utf-8")).get("strict") is True
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def stopped(self) -> bool:
+        """信箱中已有 stopped.json：此前已为等人处理而停止，未经人移除之前不再发出任何输入。"""
+        return (self.mailbox / "stopped.json").exists()
 
     @classmethod
     def load(cls):
@@ -78,6 +96,9 @@ class ExternalDecider:
             try:
                 config = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
                 cls._cached = cls(config) if config.get("enabled") is True else None
+                if cls._cached is not None and cls._cached.stopped():
+                    STOP.update(latched=True, reason="stopped.json 已在信箱中（此前为等人处理而停止）")
+                    logger.error("外部决策：信箱中已有 stopped.json，未经人移除之前不再发出任何输入")
             except Exception:
                 logger.exception("外部决策配置读取失败，使用原有逻辑")
                 cls._cached = None
@@ -119,7 +140,8 @@ class ExternalDecider:
 
         logger.info(f"外部决策：等待 {kind} 答复 {request_id}（{len(candidates)} 个候选）")
         response_path = self.mailbox / "responses" / f"{request_id}.json"
-        deadline = time.time() + self.timeout
+        strict = self.strict
+        deadline = time.time() + (min(self.timeout, self.STRICT_TIMEOUT) if strict else self.timeout)
         while time.time() < deadline:
             if stopping and stopping():
                 self._consumed(request_id, None, "stopped")
@@ -136,7 +158,9 @@ class ExternalDecider:
                     self._consumed(request_id, None, "invalid")
                     return None
                 logger.success(f"外部决策：{kind} 选择 {chosen['id']}（{chosen.get('label', '')}）{response.get('reason', '')[:80]}")
-                self._consumed(request_id, chosen["id"], "decider")
+                if not strict:
+                    # 严格模式下 consumed 在行动之后由回执写（record_receipt），只写一次
+                    self._consumed(request_id, chosen["id"], "decider")
                 result = {**chosen, "reason": response.get("reason", ""), "request_id": request_id}
                 if isinstance(response.get("x"), int) and isinstance(response.get("y"), int):
                     result["point"] = [response["x"], response["y"]]
@@ -182,18 +206,26 @@ class ExternalDecider:
         except Exception:
             logger.exception("守卫记录写入失败")
 
-    def record_receipt(self, request_id, choice, dispatched: bool, point=None, why: str = ""):
+    def record_receipt(self, request_id, choice, dispatched, point=None, why: str = ""):
         """
-        Agent 按答复行动之后的回执（receipts/<请求 id>.json）：是否真的发出了输入、坐标与未发出的原因。未发出时（守卫拒绝、
-        画面已变）另把 consumed 改写为 choice 为 null、source 为 guard 或 changed：GHL 据此知道 Agent 什么也没做。
+        Agent 按答复行动的回执（receipts/<请求 id>.json）：dispatched 为 True（已发出输入）、False（未发出）或 "claimed"
+        （不可撤回的输入发出之前先记下：之后没有最终回执即为结果未定，GHL 的 docs/maagakumasu/NO_LLM.md §11）。
+        最终回执写下 consumed（严格模式下只在这里写一次）：发出为该选择；未发出时（守卫拒绝、画面已变）choice 为 null、
+        source 为 guard 或 changed，GHL 据此知道 Agent 什么也没做。
         """
         if not request_id:
             return
         try:
-            record = {"id": request_id, "choice": choice, "dispatched": bool(dispatched), "point": list(point) if point else None, "why": why, "at": time.time()}
+            record = {"id": request_id, "choice": choice, "dispatched": dispatched, "point": list(point) if point else None, "why": why, "at": time.time()}
             _write_atomic(self.mailbox / "receipts" / f"{request_id}.json", json.dumps(record, ensure_ascii=False).encode("utf-8"))
-            if not dispatched and why in ("guard", "changed"):
+            if dispatched == "claimed":
+                return
+            if dispatched:
+                self._consumed(request_id, choice, "decider")
+            elif why in ("guard", "changed"):
                 self._consumed(request_id, None, why)
+            elif self.strict:
+                self._consumed(request_id, choice, "decider")
         except Exception:
             logger.exception("回执写入失败")
 
@@ -235,11 +267,14 @@ def target_changed(before, after, point, box=None) -> bool:
     return a.size == 0 or float(abs(a - b).mean()) > TARGET_CHANGED
 
 
-def guarded_tap(context, decider, kind, request_id, image, point, *, box=None, expect=None, safe_areas=None, ocr=None, checks=None, choice="tap"):
+def guarded_tap(
+    context, decider, kind, request_id, image, point, *, box=None, expect=None, safe_areas=None, ocr=None, checks=None, choice="tap", state=None
+):
     """
     经守卫点击：位置先查（不在安全区域且没有目标文字、或在状态栏与菜单栏：返回 "area"，不读文字）；再重新截图，目标处与决策时的
-    画面相同才读文字（目标文字、checks、禁止的文字与危险弹窗）检查并点击。停止闩已落下时一律不点击。
-    返回 "tapped"、"changed"（画面已变，未点击）、"area" 或 "refused"（守卫按文字拒绝，或已停止）；结果写入回执。
+    画面相同才读文字（目标文字须在包含点击点的文字框中、checks、禁止的文字与危险弹窗）与 state（目标处应有的视觉状态，例如勾选框
+    是否已勾选）检查并点击。停止闩已落下时一律不点击，点击前再查一次。点击前写 "claimed" 回执、点击后写 "dispatched"。
+    返回 "tapped"、"changed"（画面已变，未点击）、"area" 或 "refused"（守卫拒绝，或已停止）。
     """
     if STOP["latched"]:
         logger.warning(f"{kind}：任务已停止，不再点击 {tuple(point)}")
@@ -257,6 +292,8 @@ def guarded_tap(context, decider, kind, request_id, image, point, *, box=None, e
             decider.record_receipt(request_id, choice, False, point, "changed")
         return "changed"
     verdict = guard.check(ocr or guard.live_ocr(context), fresh, point, box=box, expect=expect, safe_areas=safe_areas, checks=checks)
+    if verdict.ok and state is not None and not state(fresh):
+        verdict = guard.Verdict(False, "目标处的视觉状态与答复不符（例如勾选框已变）", verdict.texts, False)
     if not verdict.ok:
         logger.warning(f"{kind}：守卫拒绝点击 {tuple(point)}：{verdict.why}")
         if decider is not None:
@@ -264,6 +301,10 @@ def guarded_tap(context, decider, kind, request_id, image, point, *, box=None, e
             if hasattr(decider, "record_receipt"):
                 decider.record_receipt(request_id, choice, False, point, "area" if verdict.area else "guard")
         return "area" if verdict.area else "refused"
+    if STOP["latched"]:
+        return "refused"
+    if decider is not None and hasattr(decider, "record_receipt"):
+        decider.record_receipt(request_id, choice, "claimed", point)
     context.tasker.controller.post_click(int(point[0]), int(point[1])).wait()
     if decider is not None and hasattr(decider, "record_receipt"):
         decider.record_receipt(request_id, choice, True, point)
@@ -326,8 +367,9 @@ def run_interactive(
     Returns:
         bool: 任务停止时返回 False，其余情况返回 True。
     """
-    invalid, refused, strict = 0, 0, False
-    LAST_LOOP["strict"] = False
+    invalid, refused = 0, 0
+    strict = bool(getattr(decider, "strict", False))
+    LAST_LOOP["strict"] = strict
 
     def give_up(request_id, why):
         if strict:

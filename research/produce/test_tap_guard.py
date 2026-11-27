@@ -180,8 +180,9 @@ class GuardedLoopTest(unittest.TestCase):
             return [{"text": "購入する", "confidence": 1.0, "box": [300, 680, 120, 40]}] if calls["n"] > 2 and roi[1] < 760 else ocr(image, roi)
 
         result, controller, decider = loop(answers, ocr_second_refused)
-        self.assertEqual([r[2] for r in decider.receipts], [True, False])
-        self.assertEqual(decider.receipts[1][3], "guard")
+        # 点击前先记下 claimed，点击后 dispatched；被拒绝的点击没有 claimed
+        self.assertEqual([r[2] for r in decider.receipts], ["claimed", True, False])
+        self.assertEqual(decider.receipts[2][3], "guard")
 
     def test_checks_must_be_read_on_the_fresh_frame(self):
         label = ([88, 34, 47, 28], "相談")
@@ -205,6 +206,25 @@ class GuardedLoopTest(unittest.TestCase):
         # 第二轮的 is_done 为真，但严格模式下仍询问，直到决策者答 done
         self.assertTrue(result)
         self.assertEqual(len(decider.requests), 2)
+
+    def test_the_expected_word_must_be_under_the_point(self):
+        # 窗口内另一处的「キャンセル」不能授权落在别处的点击
+        far = ([60, 1150, 100, 30], "キャンセル")
+        result, controller, decider = loop([{"id": "tap", "point": [300, 1160], "expect": "キャンセル"}] * 3, texts_at([far]))
+        self.assertEqual(controller.clicks, [])
+        STOP.update(latched=False, reason=None)
+        near = ([240, 1145, 120, 30], "×キャンセル")
+        result, controller, decider = loop([{"id": "tap", "point": [300, 1160], "expect": "キャンセル"}, {"id": "done"}], texts_at([near]))
+        self.assertEqual(controller.clicks, [(300, 1160)])
+
+    def test_a_latch_set_during_the_checks_stops_the_click(self):
+        def latching(image, roi):
+            STOP.update(latched=True, reason="test")
+            return []
+
+        result, controller, decider = loop([{"id": "tap", "point": [360, 700]}], latching)
+        self.assertEqual(controller.clicks, [])
+        self.assertFalse(result)
 
     def test_position_refusals_keep_the_old_rule(self):
         # 不在安全区域且没有目标文字：与原有规则一样算作无效答复，三次后交还（不停止任务）

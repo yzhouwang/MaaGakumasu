@@ -537,7 +537,9 @@ class Decider:
             from ghl_readings import texts
 
             vision = OfflineVision(ROOT / "assets" / "resource" / "base", self.mailbox / "vision_log")
-            self.rule = RuleDecider(self.mailbox, lambda array, roi: texts(vision, array, roi), lambda path: normalized_image(read_image(path)))
+            self.rule = RuleDecider(
+                self.mailbox, lambda array, roi: texts(vision, array, roi), lambda path: normalized_image(read_image(path)), stop_after=self.args.stop_after
+            )
         return self.rule
 
     def ghl_wait_for(self, kind: str) -> float:
@@ -567,7 +569,14 @@ class Decider:
             # strict：Agent 的交互循环不把访问交还原有流程，上限或多次无效时停止任务（NO_LLM.md §5.5）
             response = {"id": request["id"], **answer, "source": "rule", "strict": True, "meta": {"seconds": round(time.time() - started, 1)}}
             if response["choice"] not in ids:
-                response = {"id": request["id"], "choice": request.get("fallback"), "reason": f"rule answer {answer['choice']!r} is not a candidate", "source": "fallback"}
+                # 旧协议的请求（例如回放的存档信箱）没有规则要的候选（stop、keep 等）：答 wait 并记下想要的动作，不算 fallback
+                wanted = response["choice"]
+                if "wait" in ids:
+                    response.update(choice="wait", wanted=wanted, unrepresentable=True, reason=f"wanted {wanted!r}, not offered here: {response.get('reason', '')}")
+                    for key in ("x", "y", "expect", "checks"):
+                        response.pop(key, None)
+                else:
+                    response = {"id": request["id"], "choice": request.get("fallback"), "reason": f"rule answer {wanted!r} is not a candidate", "source": "fallback"}
             self.finish(path, request, {}, "", response)
             return
         if self.args.ghl:
@@ -636,8 +645,10 @@ class Decider:
         self.finish(path, request, reading, prompt, response)
 
     def finish(self, path: Path, request: dict, reading: dict, prompt: str, response: dict):
-        """写入答复与决策日志，并记入交给模型的决策摘要。"""
-        write_atomic(self.mailbox / "responses" / path.name, response)
+        """
+        写入决策日志与答复，并记入交给模型的决策摘要。先写日志再写答复（GHL 的 docs/maagakumasu/NO_LLM.md §11）：答复一旦可见，
+        规则决策者的访问状态（待定的付款等）已经在日志中，决策者此时中断，重启后也不会把同一个操作再发一次。
+        """
         with open(self.mailbox / "decisions.jsonl", "a", encoding="utf-8") as log:
             log.write(
                 json.dumps(
@@ -651,6 +662,9 @@ class Decider:
                 )
                 + "\n"
             )
+            log.flush()
+            os.fsync(log.fileno())
+        write_atomic(self.mailbox / "responses" / path.name, response)
         self.note_handoff(request, response)
         meta = response.get("meta") or {}
         print(
@@ -661,6 +675,10 @@ class Decider:
     def run(self):
         (self.mailbox / "requests").mkdir(parents=True, exist_ok=True)
         (self.mailbox / "responses").mkdir(parents=True, exist_ok=True)
+        if getattr(self.args, "no_llm", False):
+            # 严格模式在 Agent 的第一个输入之前就成立：Agent 读到 mode.json 即不再执行原有的 fallback（NO_LLM.md §11）
+            mode = {"protocol": "no-llm-v1", "strict": True, "stop_after": self.args.stop_after, "pid": os.getpid(), "at": time.time()}
+            write_atomic(self.mailbox / "mode.json", mode)
         print(
             f"监视信箱 {self.mailbox}（模型 {self.args.model}，Agent 等待 {self.agent_timeout:.0f} 秒{'，dry-run' if self.args.dry_run else ''}）",
             flush=True,
@@ -697,9 +715,15 @@ def parse_args(argv=None):
         "--no-llm", action="store_true",
         help="不问任何模型：相谈、特别指导、饮料保留、卡牌编辑由规则决策者作答，其余取 GHL、再取其参照策略、再取原有逻辑（隐含 --ghl）",
     )
+    parser.add_argument(
+        "--stop-after", choices=RULE_KINDS, default=None,
+        help="--no-llm：该种访问确认离开之后停止任务（受监督的单次访问：在其离开处停下，不再有别的不可撤回操作）",
+    )
     args = parser.parse_args(argv)
     if args.no_llm:
         args.ghl = True
+    if args.stop_after and not args.no_llm:
+        parser.error("--stop-after needs --no-llm")
     unknown = set(args.ghl_scope.split(",")) - set(GHL_SCOPES)
     if unknown:
         parser.error(f"unknown --ghl-scope: {', '.join(sorted(unknown))}")
