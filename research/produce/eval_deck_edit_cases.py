@@ -9,7 +9,7 @@
    确认框不得确认。
 2. 事件的免费强化（20261118-110915-00051…00056）：按 GHL 的目标找卡；选中的卡就是目标时按「強化」，并在守卫中核对卡名。
    存档的帧跟随当时 Claude 的点击，决策者自己的点击之后的画面不在存档中，所以每帧单独作为访问的第一帧评估（另以 Claude
-   选的卡作目标再评估一次，检验按下「強化」的一步）。
+   选的卡作目标，在选中它的连续两帧上评估按下「強化」的一步）。
 
 用法（仓库根目录，python 需安装 maafw）：
     python research/produce/eval_deck_edit_cases.py --capture-root <采集仓库>/debug/decider --answers <answers.jsonl> \\
@@ -138,15 +138,16 @@ def main():
         if not ok:
             failures.append(frame_id)
 
-    # 2b. 以 Claude 选的卡作目标：选中「魅惑の視線」的帧须按「強化」并通过守卫
+    # 2b. 以 Claude 选的卡作目标：选中「魅惑の視線」的两帧（免费选卡须连续读到两帧才按动作按钮）：第一帧等待，第二帧按「強化」
+    # 并通过守卫
     claude = {frame_id: dict(answers[frame_id], target=dict(target, name="魅惑の視線", upgraded=False)) for frame_id in FREE[1] if frame_id in answers}
-    for frame_id in ("20261118-110915-00053", "20261118-110915-00056"):
-        trace = runner.run(FREE[0], [frame_id], claude, f"deck-claude-{frame_id}")
-        row = trace[0]
-        ok = row["choice"] == "tap" and row.get("expect") == "強化" and row.get("guard") == "ok"
-        results.append({"case": f"free 強化 {frame_id[-5:]} (target 魅惑の視線, Claude's card)", "ok": ok, "trace": trace})
+    for pair in (("20261118-110915-00053", "20261118-110915-00054"), ("20261118-110915-00055", "20261118-110915-00056")):
+        trace = runner.run(FREE[0], list(pair), claude, f"deck-claude-{pair[0]}")
+        first, last = trace[0], trace[-1]
+        ok = first["choice"] == "wait" and last["choice"] == "tap" and last.get("expect") == "強化" and last.get("guard") == "ok"
+        results.append({"case": f"free 強化 {pair[0][-5:]}+{pair[1][-5:]} (target 魅惑の視線, Claude's card)", "ok": ok, "trace": trace})
         if not ok:
-            failures.append(f"claude {frame_id}")
+            failures.append(f"claude {pair}")
 
     if args.answers_alt:
         alt = load_answers(args.answers_alt)
