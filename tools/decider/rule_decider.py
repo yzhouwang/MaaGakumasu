@@ -524,6 +524,9 @@ class RuleDecider:
             row = answers.get(view["request"])
             if row is None:
                 return None, "wait"
+            # 两个读取对同一行说出不同的饮料（GHL 的答复列为 conflicts）：这一行不读，不猜（HIRO_READERS.md §10 的规则）
+            if row.get("conflicts"):
+                return None, f"the two readers name row(s) {row['conflicts']} differently"
             # 行自带的饮料名（Hiro 的读取，NO_LLM.md §18）优先；没有时用 GHL 按文字认出的名字
             own = [item.get("name") for item in view["rows"]]
             view_names = row.get("names") or []

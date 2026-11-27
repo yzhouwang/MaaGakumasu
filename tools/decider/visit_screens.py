@@ -538,8 +538,9 @@ READERS = {"consult": read_consult, "customize": read_customize, "drink_keep": r
 
 # 饮料保留的第二个读取（hiro_drinks.HiroDrinks，GHL 的 docs/maagakumasu/NO_LLM.md §18）：用它的进程设定；None 为只用本读取
 HIRO_DRINKS = None
-# Hiro 的行高（图标中心）与本读取的勾选框中心之差的上限
-HIRO_ROW_REACH = 30
+# Hiro 的行高与本读取的勾选框中心之差的上限：贴底的行实测差 34，相邻两行相距至少约 80（另一会话 legend/hiro-drink 的测量，
+# GHL 的 HIRO_READERS.md §10）
+HIRO_ROW_REACH = 40
 
 
 def merge_hiro_drinks(reading, hiro):
@@ -576,7 +577,8 @@ def merge_hiro_drinks(reading, hiro):
         if k not in used:
             rows.append(dict(own, name=None, drink_id=None, y=int(center(own))))
     rows.sort(key=lambda row: row["y"])
-    merged = dict(reading, rows=rows, cut=not hiro.get("complete"), reader="hiro+ours")
+    # 「列表还有下文」取两者任一（多一次滚动，不会少读一行；HIRO_READERS.md §10：只有 Hiro 这么说的 10 帧都对）
+    merged = dict(reading, rows=rows, cut=bool(reading.get("cut")) or not hiro.get("complete"), reader="hiro+ours")
     if merged.get("left") is None and hiro.get("select_left") is not None:
         merged["left"] = hiro["select_left"]
     return merged

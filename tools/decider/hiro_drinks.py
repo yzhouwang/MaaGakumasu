@@ -119,10 +119,13 @@ class HiroDrinks:
                 answer = json.loads(line)
                 if answer.get("error"):
                     self.failed = answer["error"]
+                    print(f"Hiro 的读取出错，这一帧只用本读取：{self.failed}", file=sys.stderr, flush=True)
                     return None
                 return answer
             except Exception as exc:  # noqa: BLE001
                 self.failed = f"{type(exc).__name__}: {exc}"
+                # 记进调用方的日志（决策者、读取的跟随进程）；下一帧重新启动 sidecar，这一帧只用本读取
+                print(f"Hiro 的 sidecar 失败，这一帧只用本读取：{self.failed}", file=sys.stderr, flush=True)
                 self.close()
                 return None
 

@@ -697,6 +697,19 @@ class HiroDrinkKeepTest(unittest.TestCase):
         self.assertEqual(d.decider.visit.drinks["target"], [False, True, True, True])
         self.assertEqual(a["choice"], "scroll_down")
 
+    def test_rows_the_two_readers_name_differently_are_not_read(self):
+        # GHL 的答复列出冲突的行（文字认出的饮料与 Hiro 的名字不同）：不按行自带的名字定目标；GHL 没有答复时的 L0 规则接手
+        d = Driver(self)
+        row = {"id": "r001", "task": "ghl/drink-keep", "skip": "not identified: row 1", "conflicts": [1], "names": [None] * 4, "values": self.values, "capacity": 3}
+        (d.mailbox / "ghl" / "answers.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+        d.decider.clock = lambda: 10_000.0
+        rows = self.rows(ticks=(False, True, True, True))
+        a = d.step("drink_keep", {"screen": "keep", "rows": rows, "keep": [351, 1143, 58, 33], "left": 0, "cut": False}, self.candidates(rows))
+        self.assertIsNone(d.decider.visit.drinks["target"])
+        self.assertIn("differently", d.decider.visit.drinks["why"])
+        # 游戏的初始勾选完整（收到的不勾、手持的都勾、あと0個）：L0 规则按游戏的勾选保留
+        self.assertEqual(a["choice"], "keep")
+
     def test_a_toggle_goes_to_the_check_box_at_its_rows_height(self):
         d = Driver(self)
         values = dict(self.values, リカバリドリンク=0.06)
