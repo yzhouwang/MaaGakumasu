@@ -17,7 +17,8 @@ Agent 每次行动之后写回执（receipts/<请求 id>.json）：决策者据�
 - drink_keep（L1）：读全勾选列表（列表贴底时滚动），取 GHL 的答复（ghl/answers.jsonl 中 task 为 ghl/drink-keep：各行饮料名与
   各饮料的价值），保留价值最高的 capacity 瓶（同价按行序），逐个切换勾选框并读回，全部一致且「あと0個選択」时点「残す」；
   GHL 不答时只在游戏的初始勾选完整时点「残す」，否则停止。
-- deck_edit（L0）：付费的相谈列表点「キャンセル」后停止；事件或效果的选卡也停止（L4 之前没有规则）。
+- deck_edit（L4）：付费的相谈列表点「キャンセル」后停止；事件或效果的选卡只在 GHL 的答复（task ghl/deck-edit）给出与画面
+  相同的操作时执行：找到答复的卡，按动作按钮（只发一次），有确认框时核对后确认，选卡画面离开即完成；否则停止。
 
 停止（stop）：上限、无进展、未知画面过多、付费列表等；Agent 落下停止闩、让任务结束，等人处理。
 """
@@ -454,13 +455,16 @@ class RuleDecider:
 
     def _deck_edit(self, request, visit, reading):
         screen = reading["screen"]
+        answer = rule_plans.deck_edit_step(self, visit, reading, request)
+        if answer is not None:
+            return answer
         if screen == "list_paid":
             if reading.get("cancel") and not visit.exit:
                 visit.exit = "requested"
                 return tap(reading["cancel"], "a paid 相談 list reached the deck-edit handler: cancel it", "キャンセル")
             return stop("a paid 相談 list is not an effect's pick: stopped for a person")
-        if screen in ("list_free", "dialog"):
-            return stop(f"deck edit ({reading.get('type')}): no rule before L4; stopped for a person")
+        if screen == "dialog":
+            return stop("deck edit: a dialog before any edit was sent; stopped for a person")
         if visit.exit and screen != "list_paid":
             return stop("the paid list was cancelled; stopped for a person")
         return wait(f"deck edit: {screen}")

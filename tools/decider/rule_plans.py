@@ -468,3 +468,79 @@ def option_candidate(request, index):
         if left <= cx <= left + visit_screens.OPTION_WIDTH and 790 <= cy <= 940:
             return item["id"]
     return None
+
+
+# ---------------------------------------------------------------- 卡牌编辑（L4）
+
+DECK_OPS = {"strengthen": ("upgrade", "強化"), "delete": ("delete", "削除")}
+
+
+def deck_answer(decider, visit, request):
+    """GHL 对本次卡牌编辑的作答（task ghl/deck-edit，按访问的请求 id）；没有为 None。"""
+    answers = decider.ghl_answers("ghl/deck-edit")
+    for key in (request["id"], visit.first_id):
+        if key in answers:
+            return answers[key]
+    return None
+
+
+def deck_edit_step(decider, visit, reading, request):
+    """
+    事件或效果的选卡（list_free）：只在 GHL 的答复给出与画面相同的操作时执行（这是「这一次选卡归事件所有」的证据，NO_LLM.md §11 #3），
+    找到答复的卡后按动作按钮（不可撤回：只发一次，之后只观察），有确认框时核对卡名再确认；画面离开即完成。返回答复或 None（交给调用方）。
+    """
+    screen = reading.get("screen")
+    if visit.pay:
+        pay = visit.pay
+        if pay.get("dispatched") is False:
+            visit.pay = None
+        else:
+            pay["frames"] += 1
+            if screen in ("left", "transition"):
+                visit.ops = {"edit": {"status": "done"}}
+                visit.pay = None
+                return {"choice": "done", "reason": f"the {pay['baseline']['verb']} of {pay['baseline']['card']} is done: the picker closed"}
+            if screen == "dialog" and pay["kind"] == "deck_action":
+                if reading.get("confirm"):
+                    pay["kind"] = "deck_confirm"
+                    pay["frames"] = 0
+                    answer = tap(reading["confirm"], f"confirm the {pay['baseline']['verb']} of {pay['baseline']['card']}", pay["baseline"]["verb"],
+                                 [{"roi": [0, 200, 720, 900], "text": base(pay["baseline"]["card"])}])
+                    answer["op"] = pay["op"]
+                    return answer
+            if pay["frames"] >= PAY_FRAMES:
+                return stop(f"the {pay['baseline']['verb']} of {pay['baseline']['card']} was sent but the picker did not close")
+            return wait("the edit was sent: waiting for the picker to close")
+    if screen != "list_free":
+        return None
+    kind = reading.get("type")
+    if kind not in DECK_OPS:
+        return stop(f"deck edit {kind}: no rule for it; stopped for a person")
+    want_op, word = DECK_OPS[kind]
+    answer_row = deck_answer(decider, visit, request)
+    if answer_row is None:
+        if decider.clock() - (visit.started or decider.clock()) < decider.ghl_wait:
+            return wait("waiting for GHL's deck-edit answer")
+        return stop("deck edit: no GHL answer in time; stopped for a person")
+    if answer_row.get("skip") or answer_row.get("op") != want_op:
+        return stop(f"deck edit: GHL does not own this pick ({answer_row.get('skip') or answer_row.get('op')}); stopped for a person")
+    target = answer_row.get("target") or {}
+    name = target.get("name")
+    if not name:
+        return stop("deck edit: GHL's answer names no card")
+    if want_op == "delete" and target.get("copies") == "unknown":
+        return stop(f"deck edit: copies of {name} cannot be told apart; stopped for a person")
+    checks = [{"roi": LABEL_ROI, "text": word}]
+    upgraded = False if want_op == "upgrade" else target.get("upgraded")
+    found = probe(visit, reading, name, "list", checks, upgraded)
+    if found == "absent":
+        return stop(f"deck edit: {name} not found in the picker; stopped for a person")
+    if found != "found":
+        return found
+    if not reading.get("action"):
+        return wait(f"the {word} button is not read")
+    visit.pay = {"op": "edit", "kind": "deck_action", "baseline": {"card": name, "verb": word}, "frames": 0, "dispatched": None}
+    answer = tap(reading["action"], f"{word} {name} (GHL {answer_row.get('policy', '')}: {answer_row.get('why', '')})"[:200], word,
+                 checks + [{"roi": DETAIL_NAME_ROIS["list"], "text": base(name)}])
+    answer["op"] = "edit"
+    return answer

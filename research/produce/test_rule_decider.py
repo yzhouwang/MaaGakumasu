@@ -243,9 +243,27 @@ class DeckEditTest(unittest.TestCase):
         self.assertEqual((answer["choice"], answer["expect"]), ("tap", "キャンセル"))
         self.assertEqual(d.step("deck_edit", {"screen": "left", "label": "相談"})["choice"], "stop")
 
-    def test_a_free_pick_stops_before_l4(self):
+    def free(self, selected=None):
+        return {"screen": "list_free", "label": "強化", "type": "strengthen", "selected": selected, "action": [348, 1141, 68, 39], "cells": cells()}
+
+    def test_a_free_pick_without_ghl_ownership_stops(self):
         d = Driver(self)
-        self.assertEqual(d.step("deck_edit", {"screen": "list_free", "label": "強化", "type": "strengthen"})["choice"], "stop")
+        self.assertEqual(d.step("deck_edit", self.free())["choice"], "stop")
+        d = Driver(self)
+        row = {"id": "r001", "task": "ghl/deck-edit", "op": "delete", "target": {"name": "眠気"}}
+        (d.mailbox / "ghl" / "answers.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+        self.assertEqual(d.step("deck_edit", self.free())["choice"], "stop")
+
+    def test_a_free_upgrade_goes_to_ghls_card_once(self):
+        d = Driver(self)
+        row = {"id": "r001", "task": "ghl/deck-edit", "op": "upgrade", "target": {"name": "魅惑の視線", "upgraded": False, "copies": "single"}, "policy": "deck-value"}
+        (d.mailbox / "ghl" / "answers.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+        a = d.step("deck_edit", self.free())
+        self.assertEqual((a["choice"], (a["x"], a["y"])), ("tap", (140, 757)))
+        a = d.step("deck_edit", self.free("魅惑の視線"))
+        self.assertEqual((a["choice"], a["expect"], a["op"]), ("tap", "強化", "edit"))
+        self.assertEqual(d.step("deck_edit", self.free("魅惑の視線"))["choice"], "wait")
+        self.assertEqual(d.step("deck_edit", {"screen": "left", "label": "中間まで"})["choice"], "done")
 
 
 class NoLlmDeciderTest(unittest.TestCase):
