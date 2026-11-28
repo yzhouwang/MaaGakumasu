@@ -917,6 +917,48 @@ class HiroDrinkKeepTest(unittest.TestCase):
         renamed[2]["name"] = "初星水"
         self.assertIn("now reads 初星水", d.decider.drink_contradiction(st, renamed, 0))
 
+    def cut_views(self, cut_text, cut_name, whole_text, whole_name, bottom_cut=False):
+        """列表有下文的第一帧（贴底的行只露出一部分，Hiro 按残缺的文字给它一个名字）与滚动后的一帧（那一行完整）。"""
+        row = lambda section, y, name, text, tick=True: {"section": section, "ticked": tick, "text": text, "name": name, "y": y, "box": [605, y - 20, 50, 40]}
+        top = [row("received", 420, "リカバリドリンク", "体力回復6", False), row("held", 640, "ブーストエキス", "パラメータ上昇量増加30%"),
+               row("held", 860, "厳選初星ティー", "以降、ターン終了時、好印象+"), row("held", 1080, cut_name, cut_text)]
+        bottom = [row("held", 400, "ブーストエキス", "パラメータ上昇量増加30%"), row("held", 620, "厳選初星ティー", "以降、ターン終了時、好印象+"),
+                  row("held", 840, whole_name, whole_text)]
+        return ({"screen": "keep", "rows": top, "keep": [351, 1143, 58, 33], "left": 0, "cut": True},
+                {"screen": "keep", "rows": bottom, "keep": [351, 1143, 58, 33], "left": 0, "cut": bottom_cut})
+
+    def test_a_cut_rows_name_never_decides_alone(self):
+        # 审查（HIRO_READERS.md §11）：截断到四个字以内的描述，Hiro 的整段文字规则会认错（おしゃれハーブティー 截成「好印象」认成
+        # ルイボスティー，ブーストエキス 或 センブリソーダ 截成「パラメータ」认成 初星水）。列表有下文时先滚动读完整；贴底的行前后
+        # 两次认得不同就停下，从不按残缺的名字「残す」（NO_LLM.md §25）
+        values = {"リカバリドリンク": 0.0, "ブーストエキス": 0.05, "厳選初星ティー": 0.03, "ルイボスティー": 0.02, "おしゃれハーブティー": 0.04,
+                  "初星水": 0.01, "センブリソーダ": 0.06}
+        for cut_name, whole_name, whole_text in (("ルイボスティー", "おしゃれハーブティー", "好印象+4"), ("初星水", "センブリソーダ", "パラメータ上昇量増加50%(1ターン)")):
+            d = Driver(self)
+            top, bottom = self.cut_views(whole_text[:3], cut_name, whole_text, whole_name)
+            answers = [{"id": "r001", "task": "ghl/drink-keep", "names": [r["name"] for r in top["rows"]], "values": values, "capacity": 3},
+                       {"id": "r002", "task": "ghl/drink-keep", "names": [r["name"] for r in bottom["rows"]], "values": values, "capacity": 3}]
+            (d.mailbox / "ghl" / "answers.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in answers), encoding="utf-8")
+            # 每一行都有名字、手持三瓶：此前不滚动就定目标（收到的 リカバリドリンク 最低，游戏的默认勾选即目标，直接「残す」）
+            first = d.step("drink_keep", top, self.candidates(top["rows"]))
+            self.assertEqual(first["choice"], "scroll_down", first["reason"])
+            second = d.step("drink_keep", bottom, self.candidates(bottom["rows"]))
+            self.assertEqual(second["choice"], "stop", second["reason"])
+            self.assertIn("do not line up", second["reason"])
+
+    def test_a_cut_row_named_the_same_once_whole_is_kept_and_a_row_only_ever_cut_is_scrolled_to(self):
+        values = {"リカバリドリンク": 0.0, "ブーストエキス": 0.05, "厳選初星ティー": 0.03, "おしゃれハーブティー": 0.04}
+        for bottom_cut, expected in ((False, "keep"), (True, "scroll_down")):
+            d = Driver(self)
+            top, bottom = self.cut_views("好印象", "おしゃれハーブティー", "好印象+4", "おしゃれハーブティー", bottom_cut=bottom_cut)
+            answers = [{"id": f"r00{k}", "task": "ghl/drink-keep", "names": [r["name"] for r in view["rows"]], "values": values, "capacity": 3}
+                       for k, view in ((1, top), (2, bottom))]
+            (d.mailbox / "ghl" / "answers.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in answers), encoding="utf-8")
+            self.assertEqual(d.step("drink_keep", top, self.candidates(top["rows"]))["choice"], "scroll_down")
+            answer = d.step("drink_keep", bottom, self.candidates(bottom["rows"]))
+            # 滚动后那一行完整：按「残す」；滚动后仍有下文（那一行仍只露出一部分）：再向下滚动读它，不按「残す」
+            self.assertEqual(answer["choice"], expected, answer["reason"])
+
     def test_a_toggle_goes_to_the_check_box_at_its_rows_height(self):
         d = Driver(self)
         values = dict(self.values, リカバリドリンク=0.06)

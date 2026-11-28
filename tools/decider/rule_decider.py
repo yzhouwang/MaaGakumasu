@@ -466,23 +466,30 @@ class RuleDecider:
             # 列表可能有下文：读到贴底的行，或手持的行少于三瓶（游戏持有三瓶；只有两瓶时一次收到两瓶是唯一的例外，滚动一次也
             # 就知道）：向下滚动读完（滚动不改变游戏里的任何东西）
             held = sum(1 for row in rows if row["section"] == "held")
-            # 每一行都有饮料名（Hiro 的读取）且读到三瓶手持的：整个列表的饮料已知（收到的在手持的之上），不必先滚动；贴底行的
-            # 勾选不可见时，之后切换或保留之前再滚动过去（NO_LLM.md §18）
-            known = held >= 3 and bool(rows) and all(row.get("name") for row in rows)
-            if ((reading.get("cut") and not known) or held < 3) and not st["views"]:
-                st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows]})
+            # 列表有下文（cut）时，即使每一行都有 Hiro 给的名字也先滚动：贴底的那一行只露出一部分，它的名字只有 Hiro 按残缺的
+            # 文字认出（截断到四个字以内时会认错，审查，HIRO_READERS.md §11），要读到完整的一行再定目标（NO_LLM.md §25）
+            if (reading.get("cut") or held < 3) and not st["views"]:
+                st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows], "cut": bool(reading.get("cut"))})
                 return {"choice": "scroll_down", "reason": "the checklist goes on below: read the rest", "checks": title}
             if st["views"]:
                 top = st["views"][0]["rows"]
                 overlap = align(top, rows)
+                if not overlap:
+                    # 滚动约两行，前后两次读到的行必有重叠；对不上（如贴底的行前后两次被认成不同的饮料）就停下，不合并出重复的行
+                    return stop("drink keep: the rows after the scroll do not line up with those before (a row read differently?)")
                 if overlap and ambiguous(top, rows, overlap):
                     return stop("drink keep: the rows before and after the scroll cannot be told apart (repeated texts)")
                 st["merged"] = [{"section": row["section"], "text": row["text"], "name": row.get("name")} for row in top + rows[overlap:]]
-                st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows]})
+                st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows], "cut": bool(reading.get("cut"))})
             else:
                 st["merged"] = [{"section": row["section"], "text": row["text"], "name": row.get("name")} for row in rows]
-                st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows]})
+                st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows], "cut": bool(reading.get("cut"))})
             st["ticks"] = [None] * len(st["merged"])
+            if len(st["views"]) > 1:
+                # 滚动前那一帧读到的勾选（滚动不改变勾选）：先滚动读完整之后不必为了它们再滚动回去
+                for index, row in enumerate(st["views"][0]["rows"]):
+                    if row.get("ticked") is not None:
+                        st["ticks"][index] = row["ticked"]
         merged = st["merged"]
         offset = locate(merged, rows)
         if offset is None:
@@ -491,7 +498,7 @@ class RuleDecider:
             if row.get("ticked") is not None:
                 # 贴底的行可能没有可见的勾选框（Hiro 读到的行）：不覆盖别的画面上读到的勾选
                 st["ticks"][offset + index] = row["ticked"]
-        st.setdefault("seen", []).append([request["id"], offset, len(rows)])
+        st.setdefault("seen", []).append([request["id"], offset, len(rows), bool(reading.get("cut"))])
         # 2. 目标：GHL 的答复（各行饮料名与各饮料的价值），保留价值最高的 capacity 瓶
         if st["target"] is None:
             target, why = (None, f"--stop-after {self.stop_after}: L0 only") if self.l0_only("drink_keep") else self.drink_target(visit, st)
@@ -538,6 +545,18 @@ class RuleDecider:
                 # 画面上方之外向上滚；画面下方之外，或在画面下部而勾选框不可见（贴底的行）向下滚
                 down = m >= offset + len(rows) or (offset <= m < offset + len(rows) and (rows[m - offset].get("y") or 1280) > 640)
                 return {"choice": "scroll_down" if down else "scroll_up", "reason": "a row to change is off screen or its check box is not visible", "checks": title}
+        # 按「残す」之前每一行都要至少完整读到一次：列表有下文的那一帧的最后一行只读到一部分，它的名字不作数。没读完整的行在
+        # 列表的下端：向下滚动读它（之后各帧的答复与名字由 drink_contradiction 核对；滚动的次数受步数与时间的预算限制）
+        whole = set()
+        for view in st["views"]:
+            start = locate(merged, view["rows"])
+            if start is not None:
+                whole.update(range(start, start + len(view["rows"]) - (1 if view.get("cut") else 0)))
+        for _, start, count, *cut in st.get("seen", []):
+            whole.update(range(start, start + count - (1 if cut and cut[0] else 0)))
+        partial = [m + 1 for m in range(len(merged)) if m not in whole]
+        if partial:
+            return {"choice": "scroll_down", "reason": f"row(s) {partial} read only cut at the list's edge: read whole before 残す", "checks": title}
         if reading.get("left") != 0:
             return wait(f"the boxes match GHL's answer, but 「あと N個選択」 reads {reading.get('left')}")
         if "keep" not in ids:
@@ -573,7 +592,7 @@ class RuleDecider:
             if row.get("name") and key(row["name"]) != names[offset + index]:
                 return f"row {offset + index + 1} now reads {row['name']}, the target was made for {names[offset + index]}"
         answers = self.ghl_answers("ghl/drink-keep")
-        for request_id, start, count in st.get("seen", []):
+        for request_id, start, count, *_ in st.get("seen", []):
             answer = answers.get(request_id)
             if not answer:
                 continue
