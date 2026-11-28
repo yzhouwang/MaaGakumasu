@@ -124,12 +124,13 @@ class ExternalDecider:
 
         extra_images 为 {名称: 截图}，例如奖励逐个预览后的详情画面，写入 frames/ 并在请求的 extra_frames 中列出。
         """
-        if not candidates:
-            return None
         strict = self.strict
         if strict and STOP["latched"]:
-            # 停止闩已落下（本进程停过，或载入时信箱中已有 stopped.json）：不再提出请求，也不让调用方执行原有逻辑
+            # 停止闩已落下（本进程停过，或载入时信箱中已有 stopped.json）：不再提出请求，也不让调用方执行原有逻辑。先于候选为空的
+            # 返回（审查，GHL 的 NO_LLM.md §24）
             raise RunStopped(STOP.get("reason") or "停止闩已落下")
+        if not candidates:
+            return None
         request_id = f"{self.session}-{next(self._counter):05d}"
         frame = f"frames/{request_id}.png"
         try:
@@ -262,6 +263,14 @@ class ExternalDecider:
             _write_atomic(self.mailbox / "stopped.json", json.dumps(record, ensure_ascii=False, indent=1).encode("utf-8"))
         except Exception:
             logger.exception("停止记录写入失败")
+
+    def stop_without_request(self, kind: str, reason: str):
+        """严格模式下没有请求可提时（画面读不出候选）的停止结果：写 stopped.json，落下停止闩，抛出 RunStopped，不执行原有逻辑。"""
+        logger.error(f"{kind}：停止任务，请手动处理：{reason}")
+        if not STOP["latched"]:
+            self.record_stop(None, kind, reason)
+        STOP["latched"], STOP["reason"] = True, STOP.get("reason") or reason
+        raise RunStopped(reason)
 
     def _stop_run(self, request_id, kind: str, reason: str):
         """严格模式的停止结果：consumed 记为 stopped（不是 fallback），写 stopped.json，落下停止闩，抛出 RunStopped。"""

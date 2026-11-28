@@ -479,6 +479,17 @@ class StrictStopTest(unittest.TestCase):
                 self.decider().ask(kind, IMAGE, self.candidates, fallback="a")
         self.assertEqual(len(list((self.mailbox / "requests").glob("*.json"))), before)
 
+    def test_a_latched_stop_raises_even_for_an_empty_candidate_list_and_a_stop_without_a_request_latches(self):
+        # 停止闩的检查先于候选为空的返回；读不出候选时（如奖励的布局）不提请求也能停下：写 stopped.json、落下停止闩（NO_LLM.md §24）
+        decider = self.decider()
+        with self.assertRaises(produce_decider.RunStopped):
+            decider.stop_without_request("reward", "the reward layout was not read")
+        self.assertTrue(STOP["latched"])
+        record = json.loads((self.mailbox / "stopped.json").read_text(encoding="utf-8"))
+        self.assertEqual((record["id"], record["kind"], record["reason"]), (None, "reward", "the reward layout was not read"))
+        with self.assertRaises(produce_decider.RunStopped):
+            decider.ask("battle", None, [])
+
     def test_a_restart_or_resume_with_stopped_json_stays_stopped(self):
         # 另一个进程（watchdog 重启的 Agent、RESUME）载入配置时信箱中已有 stopped.json：落下停止闩，不提出请求
         self.stopped_run("week")

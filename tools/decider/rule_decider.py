@@ -215,7 +215,8 @@ class RuleDecider:
         if not self.restored:
             self.restored = True
             last = self.last_decision()
-            if last and (last.get("request") or {}).get("kind") == kind:
+            # 上一次决策已答 done（访问已结束）的不恢复（审查，NO_LLM.md §24）
+            if last and (last.get("request") or {}).get("kind") == kind and (last.get("response") or {}).get("choice") != "done":
                 rule = (last.get("response") or {}).get("rule")
                 if isinstance(rule, dict) and rule.get("kind") == kind:
                     self.visit, self.last_kind = Visit(rule), kind
@@ -325,6 +326,10 @@ class RuleDecider:
         visit.last = {"request_id": request["id"], "choice": answer["choice"], "marks_exit": bool(answer.pop("_exit", False)), "op": answer.get("op")}
         answer["rule"] = visit.dump()
         answer["reading"] = {key: value for key, value in reading.items() if key in ("screen", "label", "p", "toast", "selected", "error", "left", "cut")}
+        if answer["choice"] == "done" and kind in ("deck_edit", "drink_keep"):
+            # 卡牌编辑与饮料保留每次只有一个选择：答了 done 就结束这次访问。紧接着的下一次（中间没有别种请求）是新的访问，
+            # 用它自己的 GHL 答复，不沿用上一次的（审查，NO_LLM.md §24）
+            self.visit = None
         return answer
 
     # ---------------------------------------------------------------- 相谈（L0：安全离开）

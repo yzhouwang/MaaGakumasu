@@ -804,6 +804,38 @@ class ReviewFixesTest(unittest.TestCase):
         # 先取消勾选：红茶那一行（第二行）的勾选框
         self.assertEqual((a["choice"], a["ticked"]), ("toggle_1", True))
 
+    def test_a_free_delete_needs_ghl_to_say_which_copy(self):
+        # 删除只在 copies 为 single 或 equivalent 时执行：unknown（X 与 X+ 并存、定制不同）或答复没有 copies 时停下（NO_LLM.md §24）
+        for copies in ("unknown", None):
+            d = Driver(self)
+            target = {"name": "眠気", "upgraded": False, **({"copies": copies} if copies else {"equivalent": True})}
+            row = {"id": "r001", "task": "ghl/deck-edit", "op": "delete", "target": target}
+            (d.mailbox / "ghl" / "answers.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+            free = {"screen": "list_free", "label": "削除", "type": "delete", "selected": "眠気", "action": [348, 1141, 68, 39], "cells": cells()}
+            answer = d.step("deck_edit", free)
+            self.assertEqual(answer["choice"], "stop")
+            self.assertIn("cannot be told apart", answer["reason"])
+
+    def test_a_frame_with_no_label_after_the_action_is_not_done_and_two_edits_in_a_row_are_two_visits(self):
+        # 按下动作按钮之后没有标签的一帧（确认框的遮罩）不算选卡已关闭；done 之后紧接着的第二次选卡是新的访问，用它自己的答复
+        d = Driver(self)
+        rows = [{"id": "r001", "task": "ghl/deck-edit", "op": "upgrade", "target": {"name": "魅惑の視線", "upgraded": False, "copies": "single"}},
+                {"id": "r005", "task": "ghl/deck-edit", "op": "upgrade", "target": {"name": "眠気", "upgraded": False, "copies": "equivalent"}}]
+        (d.mailbox / "ghl" / "answers.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+        free = lambda selected: {"screen": "list_free", "label": "強化", "type": "strengthen", "selected": selected, "action": [348, 1141, 68, 39], "cells": cells()}
+        self.assertEqual(d.step("deck_edit", free("魅惑の視線"))["choice"], "wait")
+        self.assertEqual(d.step("deck_edit", free("魅惑の視線"))["expect"], "強化")
+        self.assertEqual(d.step("deck_edit", {"screen": "transition", "label": ""})["choice"], "wait")
+        self.assertEqual(d.step("deck_edit", {"screen": "left", "label": "中間まで"})["choice"], "done")
+        self.assertIsNone(d.decider.visit)
+        # 第二次：GHL 对它第一帧（r005）的答复是 眠気，不是上一次的 魅惑の視線
+        d.step("deck_edit", free("魅惑の視線"))
+        self.assertEqual(d.decider.visit.first_id, "r005")
+        self.assertEqual(d.step("deck_edit", free("眠気"))["expect"], "強化")
+
+    def test_card_names_compare_across_the_ocrs_ta_misread(self):
+        self.assertEqual(rule_plans.base("カス夕ム値+"), rule_plans.base("カスタム值"))
+
     def test_a_deck_edit_dialog_with_a_p_line_is_cancelled(self):
         d = Driver(self)
         row = {"id": "r001", "task": "ghl/deck-edit", "op": "delete", "target": {"name": "眠気", "upgraded": False, "copies": "single"}}

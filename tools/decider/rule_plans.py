@@ -33,7 +33,8 @@ def norm(text):
 
 
 def base(name):
-    return norm(name).rstrip("+")
+    # 卡名按 OCR 比较：「タ」常被读成形近的「夕」，「値」读成「值」（选项名已这样处理；审查，GHL 的 NO_LLM.md §24）
+    return norm(name).replace("夕", "タ").replace("值", "値").rstrip("+")
 
 
 def tap(box, reason, expect=None, checks=None, point=None):
@@ -382,6 +383,9 @@ def consult_op(decider, visit, op, reading):
         if problems:
             skip(visit, op, "; ".join(problems))
             return tap(reading["cancel"], f"{op['id']}: {'; '.join(problems)}: cancel", "キャンセル") if reading.get("cancel") else stop("cannot cancel a wrong dialog")
+        if not reading.get("confirm"):
+            # 确认按钮没有读到：不发出付款，等下一帧（没有进展时由 NO_PROGRESS 停止；审查，NO_LLM.md §24）
+            return wait(f"{op['id']}: the dialog's {word} button is not read")
         start_payment(visit, op, "service", {"p": before, "price": visit.price, "card": op["card"], "verb": word, "button": service})
         visit.pay["stage_back"] = "dialog"
         checks = [{"roi": DIALOG_TITLE_ROI, "text": f"スキルカード{word}"}, {"roi": P_LINE_ROI, "text": str(before)}]
@@ -551,7 +555,10 @@ def deck_edit_step(decider, visit, reading, request):
             visit.pay = None
         else:
             pay["frames"] += 1
-            if screen in ("left", "transition"):
+            if screen == "transition":
+                # 没有标签的画面：可能是确认框的遮罩盖住了标签，不算选卡已关闭（审查，NO_LLM.md §24）
+                return wait("the edit was sent: no label on this frame (a dialog's dim, or the picker closing)")
+            if screen == "left":
                 visit.ops = {"edit": {"status": "done"}}
                 visit.pay = None
                 return {"choice": "done", "reason": f"the {pay['baseline']['verb']} of {pay['baseline']['card']} is done: the picker closed"}
@@ -592,8 +599,10 @@ def deck_edit_step(decider, visit, reading, request):
     name = target.get("name")
     if not name:
         return stop("deck edit: GHL's answer names no card")
-    if want_op == "delete" and target.get("copies") == "unknown":
-        return stop(f"deck edit: copies of {name} cannot be told apart; stopped for a person")
+    if want_op == "delete" and target.get("copies") not in ("single", "equivalent"):
+        # 删除只在 GHL 说得出是哪一张时执行：同名的几张有不同的定制、牌组里同时有 X 与 X+（只靠 OCR 的「+」区分），或答复没有
+        # copies（旧的 GHL 只给 equivalent）都停下（审查，GHL 的 NO_LLM.md §24）
+        return stop(f"deck edit: copies of {name} cannot be told apart ({target.get('copies')}); stopped for a person")
     checks = [{"roi": LABEL_ROI, "text": word}]
     upgraded = False if want_op == "upgrade" else target.get("upgraded")
     found = probe(visit, reading, name, "list", checks, upgraded)

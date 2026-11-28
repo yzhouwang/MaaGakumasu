@@ -553,6 +553,9 @@ class ProduceChooseRewardExternal(CustomAction):
             return self.fallback(context)
         image, offers = self._settled_offers(context)
         if offers is None:
+            if decider.strict and decider.handles("reward"):
+                # 严格模式不回退到原有的奖励选择：读不出奖励的布局就停下等人（审查，GHL 的 NO_LLM.md §24）
+                decider.stop_without_request("reward", "the reward layout was not read")
             return self.fallback(context)
         image = image.copy()
         if len(offers) < 2:
