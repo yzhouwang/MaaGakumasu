@@ -584,7 +584,7 @@ def deck_edit_step(decider, visit, reading, request):
     answer_row = deck_answer(decider, visit, request)
     if answer_row is None:
         if decider.clock() - (visit.started or decider.clock()) < decider.ghl_wait:
-            return wait("waiting for GHL's deck-edit answer")
+            return {**wait("waiting for GHL's deck-edit answer"), "_ghl": True}
         return stop("deck edit: no GHL answer in time; stopped for a person")
     if answer_row.get("skip") or answer_row.get("op") != want_op:
         return stop(f"deck edit: GHL does not own this pick ({answer_row.get('skip') or answer_row.get('op')}); stopped for a person")

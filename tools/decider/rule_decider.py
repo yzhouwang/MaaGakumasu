@@ -53,6 +53,8 @@ GHL_WAIT = 20.0
 
 # 输入发出后画面未变时最多等的帧数
 STALE_WAITS = 2
+# 按「残す」之前等 GHL 对这一帧的答复的秒数（在本请求内轮询；审查 P2，NO_LLM.md §23）
+GHL_FRAME_WAIT = 15
 
 
 def signature(reading):
@@ -104,6 +106,19 @@ def tap(box, reason, expect=None, checks=None, point=None):
 
 def wait(reason):
     return {"choice": "wait", "reason": reason}
+
+
+def ghl_waiting(reason):
+    """等 GHL 的计划或答复：有 --ghl-wait 的期限，不算作没有进展（NO_PROGRESS 的帧数短于 60 秒；审查 P2，NO_LLM.md §23）。"""
+    return {"choice": "wait", "reason": reason, "_ghl": True}
+
+
+def progress_state(visit):
+    """访问的进展状态：与上一帧相同即没有进展。不计步数与日志，也不计饮料保留记下的各帧请求（每帧都会添一条）。"""
+    out = {k: v for k, v in visit.dump().items() if k not in ("steps", "idle", "log", "last")}
+    if isinstance(out.get("drinks"), dict):
+        out["drinks"] = {k: v for k, v in out["drinks"].items() if k != "seen"}
+    return json.dumps(out, sort_keys=True, ensure_ascii=False)
 
 
 def stop(reason):
@@ -184,6 +199,9 @@ class RuleDecider:
         self.restored = False
         # 等 GHL 的访问计划与饮料保留答复的秒数（从访问的第一个请求算起）
         self.ghl_wait = GHL_WAIT
+        # 按「残す」之前等 GHL 对这一帧的答复的秒数，与轮询的间隔（测试替身）
+        self.frame_wait = GHL_FRAME_WAIT
+        self.sleep = time.sleep
 
     # ---------------------------------------------------------------- 访问与恢复
 
@@ -273,7 +291,7 @@ class RuleDecider:
             if visit.pay and visit.last.get("op") == visit.pay.get("op") and visit.pay.get("dispatched") is None:
                 # 付款点击的回执：没有发出（守卫拒绝、画面已变）就撤销；已发出或只有 claimed（可能已发出）都按已发出观察
                 visit.pay["dispatched"] = bool(receipt and receipt.get("dispatched")) if receipt and receipt.get("dispatched") is not False else (False if receipt else True)
-        before = json.dumps({k: v for k, v in visit.dump().items() if k not in ("steps", "idle", "log", "last")}, sort_keys=True, ensure_ascii=False)
+        before = progress_state(visit)
         try:
             reading = visit_screens.read_visit(kind, self.read_image(self.mailbox / request["frame"]), self.ocr, self.mailbox / request["frame"])
         except Exception as exc:
@@ -287,8 +305,9 @@ class RuleDecider:
             visit.stale = 0
             answer = getattr(self, f"_{kind}")(request, visit, reading)
             visit.sig = sig if answer["choice"] not in ("wait", "done", "stop") else None
-        after = json.dumps({k: v for k, v in visit.dump().items() if k not in ("steps", "idle", "log", "last")}, sort_keys=True, ensure_ascii=False)
-        visit.idle = 0 if dispatched or before != after else visit.idle + 1
+        after = progress_state(visit)
+        waiting_ghl = bool(answer.pop("_ghl", False))
+        visit.idle = 0 if dispatched or before != after else visit.idle + (0 if waiting_ghl else 1)
         limit_steps, limit_seconds = BUDGETS[kind]
         elapsed = (request.get("created_at") or self.clock()) - (visit.started or self.clock())
         if answer["choice"] not in ("done", "stop"):
@@ -343,7 +362,7 @@ class RuleDecider:
         if visit.seen and visit.exit is None:
             plan = None if self.l0_only("consult") else rule_plans.pin_plan(self, visit, request)
             if plan == "wait":
-                return wait("waiting for GHL's plan for this visit")
+                return ghl_waiting("waiting for GHL's plan for this visit")
             if plan is not None:
                 answer = rule_plans.consult_step(self, visit, reading)
                 if answer is not None:
@@ -398,7 +417,7 @@ class RuleDecider:
         if visit.seen and visit.exit is None and screen != "end_dialog" and not self.l0_only("customize"):
             plan = rule_plans.pin_plan(self, visit, request)
             if plan == "wait":
-                return wait("waiting for GHL's plan for this visit")
+                return ghl_waiting("waiting for GHL's plan for this visit")
             if plan is not None:
                 answer = rule_plans.customize_step(self, visit, reading, ids, request)
                 if answer is not None:
@@ -474,12 +493,13 @@ class RuleDecider:
             if target is None and why == "wait":
                 # 等 Decider 的 --ghl-wait（--no-llm 时 60 秒），从访问的第一个请求算起（含 Hiro sidecar 的启动、滚动后第二个读取的答复）
                 if self.clock() - (visit.started or self.clock()) < self.ghl_wait:
-                    return wait("waiting for GHL's drink-keep answer")
-                if self.stop_after == "drink_keep":
-                    # 受监督的饮料保留：要看的是 GHL 的答复；没有答复就停下等人，不按游戏的默认勾选保留（审查 P1，NO_LLM.md §21）
-                    return stop("drink keep: no GHL answer in time on the supervised visit; stopped for a person")
+                    return ghl_waiting("waiting for GHL's drink-keep answer")
                 why = "no GHL answer in time"
             st["target"], st["why"] = target, why
+            if target is None and self.stop_after == "drink_keep":
+                # 受监督的饮料保留：要看的是 GHL 的答复。没有可用的答复（超时、两种读取不一致、未认出、没有价值、行数不符）就停下
+                # 等人，不按游戏的默认勾选保留（审查 P1，NO_LLM.md §21；其余原因 §23）
+                return stop(f"drink keep: {why} on the supervised visit; stopped for a person")
         target = st["target"]
         if target is None:
             # GHL 没有答复：只在游戏的初始勾选完整时保留（手持的全部勾选、收到的不勾选、あと0個、一屏读全）
@@ -517,11 +537,23 @@ class RuleDecider:
             return wait(f"the boxes match GHL's answer, but 「あと N個選択」 reads {reading.get('left')}")
         if "keep" not in ids:
             return wait("残す is not read")
+        # 这一帧的 GHL 答复（含两种读取是否一致）要在按「残す」之前到：贴底的行可能在这一帧才第一次完整读到（审查 P2，NO_LLM.md §23）
+        if self.ghl_answer_for("ghl/drink-keep", request["id"]) is None:
+            return stop(f"drink keep: GHL's answer to this frame did not arrive in {self.frame_wait:g} s; stopped before 残す for a person")
         contradiction = self.drink_contradiction(st, rows, offset)
         if contradiction:
             return stop(f"drink keep: {contradiction}; stopped before 残す for a person")
         visit.exit = "requested"
         return {"choice": "keep", "reason": f"keep: {st['why']}", "expect": "残す", "checks": title, "_exit": True}
+
+    def ghl_answer_for(self, task, request_id):
+        """GHL 对某个请求的答复；还没到时在本请求内至多等 frame_wait 秒（不发新的请求，Agent 的严格超时是 90 秒）。"""
+        deadline = time.monotonic() + self.frame_wait
+        while True:
+            row = self.ghl_answers(task).get(request_id)
+            if row is not None or time.monotonic() >= deadline:
+                return row
+            self.sleep(0.25)
 
     def drink_contradiction(self, st, rows, offset):
         """
