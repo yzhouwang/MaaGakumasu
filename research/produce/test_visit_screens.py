@@ -118,7 +118,7 @@ if __name__ == "__main__":
 
 
 class HiroDrinksMergeTest(unittest.TestCase):
-    """饮料保留并入 Hiro 的读取（GHL 的 docs/maagakumasu/NO_LLM.md §18）：行、区段、名字与列表的下文取 Hiro，勾选框与勾选取本读取。"""
+    """饮料保留并入 Hiro 的读取：行、区段、名字与列表的下文取 Hiro，勾选框与勾选取本读取。"""
 
     def ours(self):
         row = lambda section, y, ticked, text: {"section": section, "ticked": ticked, "text": text, "box": [605, y - 20, 50, 40]}

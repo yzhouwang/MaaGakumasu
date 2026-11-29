@@ -1,6 +1,6 @@
-"""执行器在访问模型上的离线检验（GHL 的 docs/maagakumasu/NO_LLM.md §8 a-E、§11 #13）。
+"""执行器在访问模型上的离线检验。
 
-每个案例（GHL 的 fixtures/no-llm/visits.jsonl：存档信箱中每次相谈、特别指导访问的计划 v13 与开始时的状态）在每个适用的故障下，
+每个案例（visits.jsonl：存档信箱中每次相谈、特别指导访问的访问计划与开始时的状态）在每个适用的故障下，
 由真实的规则决策者（tools/decider/rule_decider.py）对模型（research/produce/visit_model.py）的读数作答，模型执行其点击；
 结果与 oracle（只按计划与规则写出的预期）比较：各操作完成或跳过、按顺序的付款、最终的 P、以完成还是停止结束。
 另检查：没有计划之外的付款，没有重复付款。
@@ -8,10 +8,10 @@
 故障的落实：duplicate_frames 在每个发出的输入之后先再给一次输入之前的读数，对这一帧的答复不执行（Agent 的守卫在新截图上
 看到目标处已变化，不点击）；not_dispatched 让第一次付款的点击没有发出（回执为未发出）；restart 在第一次付款发出之后重建
 规则决策者（从 decisions.jsonl 恢复）；crash_unlogged 让第一次付款的点击发出，crash_before_tap 让它没有发出，两者都不写回执并
-重建规则决策者（Agent 在点击前后崩溃，计划 §5.3 第 3 条）。
+重建规则决策者（模拟 Agent 在点击前后崩溃的场景）。
 
-用法（仓库根目录，python 需安装 maafw，例如 beta 的内置 Python）：
-    python research/produce/eval_visit_model.py --cases <ghl>/fixtures/no-llm/visits.jsonl --output debug/research/produce/visit_model
+用法（仓库根目录，python 需安装 maafw，例如 安装了 maafw 的 Python）：
+    python research/produce/eval_visit_model.py --cases <visits.jsonl> --output debug/research/produce/visit_model
 """
 
 import sys

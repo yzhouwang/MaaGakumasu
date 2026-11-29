@@ -166,7 +166,7 @@ def watch_screencap_children(timeout: float, stop: threading.Event):
 def stop_file(root: Path = ROOT):
     """
     外部决策信箱中的 stopped.json（config/decider.json 启用时）：Agent 或规则决策者为等人处理而停止时写下
-    （GHL 的 docs/maagakumasu/NO_LLM.md §6、§16）。没有启用外部决策时为 None。
+    。没有启用外部决策时为 None。
     """
     try:
         config = json.loads((root / "config" / "decider.json").read_text(encoding="utf-8-sig"))

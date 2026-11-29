@@ -251,7 +251,7 @@ class CustomizeLoopTest(unittest.TestCase):
         self.assertEqual(requests[1], (["dialog_cancel", "dialog_confirm", "wait", "stop"], "dialog_confirm"))
 
     def test_a_scroll_goes_through_the_guard_and_leaves_a_receipt(self):
-        # 滚动与其余输入一样经停止闩与 checks，并写回执（GHL 的 docs/maagakumasu/NO_LLM.md §6：每个输入都有回执）
+        # 滚动与其余输入一样经停止闩与 checks，并写回执
         result, game, clicks, requests = self.run_customize(["scroll_down", "finish", "dialog_confirm"])
         self.assertTrue(result)
         self.assertEqual(self.controller.swipes, [(360, 900, 360, 700)])
@@ -409,7 +409,7 @@ class CustomizeLoopTest(unittest.TestCase):
 
 class StrictStopTest(unittest.TestCase):
     """
-    严格模式（--no-llm）的停止结果，八种请求（GHL 的 docs/maagakumasu/NO_LLM.md §16、STAGE2_PLAN_V2 §5.4 (d)）：答复超时（决策者不可达）、
+    严格模式（--no-llm）的停止结果，八种请求：答复超时（决策者不可达）、
     无效或过时的答复（不在候选中）、决策者要求停止（读取失败、GHL 不可达）都写 stopped.json、consumed 记为 stopped、落下停止闩并抛出
     RunStopped，不返回 None 让调用方执行原有逻辑；之后不再提出请求；重新载入（重启、继续）时信箱中已有 stopped.json 也一样。
     """
@@ -480,7 +480,7 @@ class StrictStopTest(unittest.TestCase):
         self.assertEqual(len(list((self.mailbox / "requests").glob("*.json"))), before)
 
     def test_a_latched_stop_raises_even_for_an_empty_candidate_list_and_a_stop_without_a_request_latches(self):
-        # 停止闩的检查先于候选为空的返回；读不出候选时（如奖励的布局）不提请求也能停下：写 stopped.json、落下停止闩（NO_LLM.md §24）
+        # 停止闩的检查先于候选为空的返回；读不出候选时（如奖励的布局）不提请求也能停下：写 stopped.json、落下停止闩
         decider = self.decider()
         with self.assertRaises(produce_decider.RunStopped):
             decider.stop_without_request("reward", "the reward layout was not read")

@@ -1,4 +1,4 @@
-"""规则决策者：不问任何模型，按脚本回答相谈、特别指导、饮料保留与卡牌编辑的逐步请求（GHL 的 docs/maagakumasu/NO_LLM.md v2 §5）。
+"""规则决策者：不问任何模型，按脚本回答相谈、特别指导、饮料保留与卡牌编辑的逐步请求。
 
 opus_decider.py --no-llm 用它回答这四种请求：读请求的截图（visit_screens.py），按访问记住进度，回答 Agent 现有协议中的候选 id
 （相谈与卡牌编辑为 tap 加坐标，饮料保留为固定候选，特别指导为其处理器给出的候选），点击附目标文字 expect 与画面核对 checks，
@@ -33,7 +33,7 @@ import visit_screens
 import rule_plans
 from visit_screens import LABEL_ROI, TOAST_ROI, END_DIALOG_ROI
 
-# 每次访问的步数与用时（秒）上限，跨重新进入累计（NO_LLM.md §5.5）
+# 每次访问的步数与用时（秒）上限，跨重新进入累计
 BUDGETS = {"consult": (200, 900), "customize": (120, 600), "drink_keep": (40, 240), "deck_edit": (60, 300)}
 # 连续这么多帧没有进展（没有发出输入、访问状态没有变化）即停止
 NO_PROGRESS = 12
@@ -53,7 +53,7 @@ GHL_WAIT = 20.0
 
 # 输入发出后画面未变时最多等的帧数
 STALE_WAITS = 2
-# 按「残す」之前等 GHL 对这一帧的答复的秒数（在本请求内轮询；审查 P2，NO_LLM.md §23）
+# 按「残す」之前等 GHL 对这一帧的答复的秒数
 GHL_FRAME_WAIT = 15
 
 
@@ -109,7 +109,7 @@ def wait(reason):
 
 
 def ghl_waiting(reason):
-    """等 GHL 的计划或答复：有 --ghl-wait 的期限，不算作没有进展（NO_PROGRESS 的帧数短于 60 秒；审查 P2，NO_LLM.md §23）。"""
+    """等 GHL 的计划或答复：有 --ghl-wait 的期限，不算作没有进展。"""
     return {"choice": "wait", "reason": reason, "_ghl": True}
 
 
@@ -131,7 +131,7 @@ def label_check(text):
 
 def same_row(a, b):
     """
-    两次读取中的同一行：区段相同；两行都有饮料名（Hiro 的读取，NO_LLM.md §18）时名字相同，否则文字相同或一方是另一方的开头
+    两次读取中的同一行：区段相同；两行都有饮料名时名字相同，否则文字相同或一方是另一方的开头
     （贴底的行只读到前几行文字）。
     """
     if a.get("section") and b.get("section") and a["section"] != b["section"]:
@@ -215,7 +215,7 @@ class RuleDecider:
         if not self.restored:
             self.restored = True
             last = self.last_decision()
-            # 上一次决策已答 done（访问已结束）的不恢复（审查，NO_LLM.md §24）
+            # 上一次决策已答 done（访问已结束）的不恢复
             if last and (last.get("request") or {}).get("kind") == kind and (last.get("response") or {}).get("choice") != "done":
                 rule = (last.get("response") or {}).get("rule")
                 if isinstance(rule, dict) and rule.get("kind") == kind:
@@ -247,7 +247,7 @@ class RuleDecider:
     def l0_only(self, kind):
         """
         --stop-after 某种访问（受监督的单次访问）时，其余三种只按 L0 安全离开：相谈与特别指导不按计划付款，饮料保留只在游戏的
-        初始勾选完整时按「残す」，卡牌编辑停止（GHL 的 docs/maagakumasu/NO_LLM.md §15）。
+        初始勾选完整时按「残す」，卡牌编辑停止。
         """
         return self.stop_after is not None and kind != self.stop_after
 
@@ -274,7 +274,7 @@ class RuleDecider:
         previous = self.visit
         visit = self.visit_for(request)
         if previous is not None and previous is not visit and previous.pay:
-            # 上一次访问的付款结果未定时出现了另一次访问：不再继续，等人处理（NO_LLM.md §11 #8）
+            # 上一次访问的付款结果未定时出现了另一次访问：不再继续，等人处理
             return {"choice": "stop", "reason": f"a new {request['kind']} visit while payment {previous.pay.get('op')} of the last visit is unresolved",
                     "rule": visit.dump(), "reading": {}}
         kind = request["kind"]
@@ -328,7 +328,7 @@ class RuleDecider:
         answer["reading"] = {key: value for key, value in reading.items() if key in ("screen", "label", "p", "toast", "selected", "error", "left", "cut")}
         if answer["choice"] == "done" and kind in ("deck_edit", "drink_keep"):
             # 卡牌编辑与饮料保留每次只有一个选择：答了 done 就结束这次访问。紧接着的下一次（中间没有别种请求）是新的访问，
-            # 用它自己的 GHL 答复，不沿用上一次的（审查，NO_LLM.md §24）
+            # 用它自己的 GHL 答复，不沿用上一次的
             self.visit = None
         return answer
 
@@ -467,7 +467,7 @@ class RuleDecider:
             # 就知道）：向下滚动读完（滚动不改变游戏里的任何东西）
             held = sum(1 for row in rows if row["section"] == "held")
             # 列表有下文（cut）时，即使每一行都有 Hiro 给的名字也先滚动：贴底的那一行只露出一部分，它的名字只有 Hiro 按残缺的
-            # 文字认出（截断到四个字以内时会认错，审查，HIRO_READERS.md §11），要读到完整的一行再定目标（NO_LLM.md §25）
+            # 文字认出，要读到完整的一行再定目标
             if (reading.get("cut") or held < 3) and not st["views"]:
                 st["views"].append({"request": request["id"], "rows": [dict(row) for row in rows], "cut": bool(reading.get("cut"))})
                 return {"choice": "scroll_down", "reason": "the checklist goes on below: read the rest", "checks": title}
@@ -510,7 +510,7 @@ class RuleDecider:
             st["target"], st["why"] = target, why
             if target is None and self.stop_after == "drink_keep":
                 # 受监督的饮料保留：要看的是 GHL 的答复。没有可用的答复（超时、两种读取不一致、未认出、没有价值、行数不符）就停下
-                # 等人，不按游戏的默认勾选保留（审查 P1，NO_LLM.md §21；其余原因 §23）
+                # 等人，不按游戏的默认勾选保留
                 return stop(f"drink keep: {why} on the supervised visit; stopped for a person")
         target = st["target"]
         if target is None:
@@ -526,7 +526,7 @@ class RuleDecider:
                 return {"choice": "keep", "reason": f"L0 rule ({st['why']}): keep the drinks the game ticks", "expect": "残す", "checks": title, "_exit": True}
             return stop(f"drink keep: {st['why']}, and the game's initial ticks are not complete")
         # 3. 逐个切换画面上的勾选框（读回后再切下一个）；画面外的行、勾选框不可见的行需要时滚动过去。先取消勾选、再勾选：
-        #    游戏在「あと0個」时多半不接受第四个勾选（存档里 Claude 都是先取消；审查 P1，NO_LLM.md §21）
+        #    游戏在「あと0個」时多半不接受第四个勾选
         boxed = [index for index, row in enumerate(rows) if row.get("box") is not None and row.get("ticked") is not None]
         reachable = {offset + index for index in boxed}
         for want in (False, True):
@@ -535,7 +535,7 @@ class RuleDecider:
                 if row["ticked"] != target[offset + index] and target[offset + index] == want:
                     candidate = toggle_for(request, row, boxed.index(index))
                     if candidate is None or candidate not in ids:
-                        # Agent 与读取各自找勾选框：同一高度没有唯一的候选就不切换（NO_LLM.md §15、§18）
+                        # Agent 与读取各自找勾选框：同一高度没有唯一的候选就不切换
                         return stop(f"drink keep: no check box offered at the height of row {index + 1}")
                     label = row.get("name") or row["text"][:24]
                     return {"choice": candidate, "reason": f"{'tick' if want else 'untick'} {label}", "checks": title, "ticked": row["ticked"]}
@@ -561,7 +561,7 @@ class RuleDecider:
             return wait(f"the boxes match GHL's answer, but 「あと N個選択」 reads {reading.get('left')}")
         if "keep" not in ids:
             return wait("残す is not read")
-        # 这一帧的 GHL 答复（含两种读取是否一致）要在按「残す」之前到：贴底的行可能在这一帧才第一次完整读到（审查 P2，NO_LLM.md §23）
+        # 这一帧的 GHL 答复（含两种读取是否一致）要在按「残す」之前到：贴底的行可能在这一帧才第一次完整读到
         if self.ghl_answer_for("ghl/drink-keep", request["id"]) is None:
             return stop(f"drink keep: GHL's answer to this frame did not arrive in {self.frame_wait:g} s; stopped before 残す for a person")
         contradiction = self.drink_contradiction(st, rows, offset)
@@ -582,7 +582,7 @@ class RuleDecider:
     def drink_contradiction(self, st, rows, offset):
         """
         按「残す」之前：目标按最初一两次读取的饮料名定下；之后各帧的读取（此刻画面上 Hiro 给的名字）与 GHL 已到的答复（各行
-        饮料名、两种读取不一致的行）若与之矛盾，返回原因（审查 P1，NO_LLM.md §21）。某帧某行没有读出名字不算矛盾。
+        饮料名、两种读取不一致的行）若与之矛盾，返回原因。某帧某行没有读出名字不算矛盾。
         """
         names = st.get("names")
         if not names:
@@ -614,10 +614,10 @@ class RuleDecider:
             row = answers.get(view["request"])
             if row is None:
                 return None, "wait"
-            # 两个读取对同一行说出不同的饮料（GHL 的答复列为 conflicts）：这一行不读，不猜（HIRO_READERS.md §10 的规则）
+            # 两个读取对同一行说出不同的饮料（GHL 的答复列为 conflicts）：这一行不读，不猜
             if row.get("conflicts"):
                 return None, f"the two readers name row(s) {row['conflicts']} differently"
-            # 行自带的饮料名（Hiro 的读取，NO_LLM.md §18）优先；没有时用 GHL 按文字认出的名字
+            # 行自带的饮料名优先；没有时用 GHL 按文字认出的名字
             own = [item.get("name") for item in view["rows"]]
             view_names = row.get("names") or []
             if not all(own):
@@ -654,7 +654,7 @@ class RuleDecider:
         order = sorted(range(len(merged)), key=lambda index: (-values[names[index]], 0 if ticked.get(index) else 1, index))
         keep = set(order[:capacity])
         if policy == "B1v2":
-            # B1v2 的规则（运行的 deck 选项不含饮料时，NO_LLM.md §20.3）：每收到一瓶扔掉稀有度最低的，同稀有度扔持有最久的。
+            # B1v2 的规则：每收到一瓶扔掉稀有度最低的，同稀有度扔持有最久的。
             # 合起来就是按稀有度、再按新旧（持有的各行自上而下，然后收到的各行自上而下）保留前 capacity 瓶；
             # 同一种饮料的几瓶仍先保留已勾选的那瓶
             age = {index: n for n, index in enumerate([i for i, row in enumerate(merged) if row.get("section") == "held"] + [i for i, row in enumerate(merged) if row.get("section") != "held"])}

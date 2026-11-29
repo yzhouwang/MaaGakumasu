@@ -1,4 +1,4 @@
-"""规则决策者与外部决策者 --no-llm 的回归（GHL 的 docs/maagakumasu/NO_LLM.md v2 §2、§5）：
+"""规则决策者与外部决策者 --no-llm 的回归：
 
 - 访问：同一种请求连续为同一次访问（重新进入也接着算），中间有别的种类即为新访问；步数、无进展的上限；状态写入答复、重启后恢复；
   上一个点击是否发出以 Agent 的回执为准。
@@ -285,7 +285,7 @@ class DrinkKeepTest(unittest.TestCase):
 
     def test_keep_waits_for_ghls_answer_to_the_frame_it_is_pressed_on(self):
         # 按「残す」之前要有 GHL 对这一帧的答复（两种读取是否一致在这一帧才可能第一次完整读到）：没到就停，在本请求内等到了就保留，
-        # 等到的答复列出冲突的行也停（审查 P2，NO_LLM.md §23）
+        # 等到的答复列出冲突的行也停
         for late, expected in ((None, "stop"), ({}, "keep"), ({"names": [None] * 4, "conflicts": [3], "skip": "not identified: row 3"}, "stop")):
             d = Driver(self)
             self.answer_row(d, names=["ルイボスティー", "ルイボスティー", "初星ホエイプロテイン", "ブーストエキス"], values={"ルイボスティー": 0, "初星ホエイプロテイン": 1, "ブーストエキス": 1}, policy="B1v2")
@@ -315,7 +315,7 @@ class DrinkKeepTest(unittest.TestCase):
                 self.assertIn("before 残す", answer["reason"])
 
     def test_the_supervised_drink_keep_stops_on_any_unusable_answer(self):
-        # STOP_AFTER=drink_keep：第一帧的答复不可用（两种读取不一致、未认出）时停下，不按游戏的默认勾选保留（审查 P2，NO_LLM.md §23）
+        # STOP_AFTER=drink_keep：第一帧的答复不可用（两种读取不一致、未认出）时停下，不按游戏的默认勾选保留
         for extra in ({"names": [None] * 4, "conflicts": [1], "skip": "not identified: row 1"}, {"names": [None] * 4, "skip": "not identified: row 0"}):
             d = Driver(self)
             d.decider.stop_after = "drink_keep"
@@ -329,7 +329,7 @@ class DrinkKeepTest(unittest.TestCase):
         self.assertEqual(d.step("drink_keep", self.reading([False, True, True, True], left=0), DRINK)["choice"], "keep")
 
     def test_hidden_unticks_go_before_a_tick_on_screen(self):
-        # 画面外的行要取消勾选、画面上的行要勾选：先滚动过去取消，再回来勾选（审查 P3，NO_LLM.md §23）
+        # 画面外的行要取消勾选、画面上的行要勾选：先滚动过去取消，再回来勾选
         d = Driver(self)
         top = drink_rows(("received", False, "やる気+3"), ("received", False, "パラメータ+10"), ("held", True, "好印象+3"), ("held", True, "スキルカード使用数"))
         bottom = drink_rows(("held", True, "好印象+3"), ("held", True, "スキルカード使用数追加+1"), ("held", True, "パラメータ上昇量増加30%"))
@@ -441,7 +441,7 @@ class NoLlmDeciderTest(unittest.TestCase):
         self.assertEqual((a["choice"], a["source"]), ("card_1", "ghl"))
         self.assertEqual((b["choice"], b["source"]), ("skip", "ghl"))
         self.assertIn("reference", b["ghl"])
-        # GHL 在时限内没有答复：停止，不回退原有逻辑（NO_LLM.md §16）
+        # GHL 在时限内没有答复：停止，不回退原有逻辑
         self.assertEqual((c["choice"], c["source"], c["stop"]), (None, "stop", True))
         self.run_mock.assert_not_called()
 
@@ -453,7 +453,7 @@ class NoLlmDeciderTest(unittest.TestCase):
             "reward": {"kind": "reward", "candidates": [{"id": "reward_1"}, {"id": "reward_2"}], "fallback": "reward_1"},
             "class_option": {"kind": "class_option", "candidates": [{"id": "vo"}, {"id": "da"}], "fallback": "vo"},
         }
-        tasks = {"battle": "ghl/battle-exam", "week": "ghl/week", "reward": "ghl/reward", "class_option": "ghl/class"}
+        tasks = {"battle": "ghl/battle-exam", "week": "ghl/week", "reward": "ghl/card-offer", "class_option": "ghl/week"}
         decider = self.decider()
         for kind, request in requests.items():
             request = dict(request, frame="frames/x.png")
@@ -486,10 +486,6 @@ class NoLlmDeciderTest(unittest.TestCase):
         self.handle(decider, "b1", self.battle)
         decider.rule.observe.assert_called()
         self.run_mock.assert_not_called()
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 # ---------------------------------------------------------------- 按计划执行（L2、L3）
@@ -695,7 +691,7 @@ class CustomizePlanTest(unittest.TestCase):
         self.assertEqual(d.decider.visit.ops["op1"]["status"], "skipped")
 
 
-# ---------------------------------------------------------------- 结果审查之后（GHL 的 docs/maagakumasu/NO_LLM.md §15）
+# ---------------------------------------------------------------- 结果审查之后
 
 class ReviewFixesTest(unittest.TestCase):
     def consult(self, ops, p=636):
@@ -805,7 +801,7 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertEqual((a["choice"], a["ticked"]), ("toggle_1", True))
 
     def test_a_free_delete_needs_ghl_to_say_which_copy(self):
-        # 删除只在 copies 为 single 或 equivalent 时执行：unknown（X 与 X+ 并存、定制不同）或答复没有 copies 时停下（NO_LLM.md §24）
+        # 删除只在 copies 为 single 或 equivalent 时执行：unknown（X 与 X+ 并存、定制不同）或答复没有 copies 时停下
         for copies in ("unknown", None):
             d = Driver(self)
             target = {"name": "眠気", "upgraded": False, **({"copies": copies} if copies else {"equivalent": True})}
@@ -850,7 +846,7 @@ class ReviewFixesTest(unittest.TestCase):
 
 
 class HiroDrinkKeepTest(unittest.TestCase):
-    """饮料保留的行带 Hiro 的饮料名（NO_LLM.md §18）：名字优先于 GHL 按文字认的；勾选框按高度对应候选；勾选框不可见的贴底行先滚动。"""
+    """饮料保留的行带 Hiro 的饮料名：名字优先于 GHL 按文字认的；勾选框按高度对应候选；勾选框不可见的贴底行先滚动。"""
 
     values = {"リカバリドリンク": 0.01, "ブーストエキス": 0.05, "厳選初星ティー": 0.03, "初星スペシャル青汁": 0.04}
 
@@ -891,7 +887,7 @@ class HiroDrinkKeepTest(unittest.TestCase):
 
     def test_an_untick_of_a_row_without_a_visible_box_goes_before_a_tick_on_screen(self):
         # 收到的 リカバリドリンク 要勾选（画面上），贴底的 初星スペシャル青汁 要取消（勾选框不可见）：先滚动过去取消，不先勾选第四瓶
-        # （审查 P3，NO_LLM.md §23）
+        # 
         d = Driver(self)
         values = dict(self.values, リカバリドリンク=0.06, 初星スペシャル青汁=0.0)
         row = {"id": "r001", "task": "ghl/drink-keep", "names": ["x"] * 4, "values": values, "capacity": 3}
@@ -902,7 +898,7 @@ class HiroDrinkKeepTest(unittest.TestCase):
         self.assertEqual(a["choice"], "scroll_down")
 
     def test_a_name_on_the_frame_before_keep_that_differs_from_the_target_stops(self):
-        # drink_contradiction 的第一步：按「残す」的这一帧上 Hiro 给的名字与定目标时的名字不同：停下（审查 P3，NO_LLM.md §23）
+        # drink_contradiction 的第一步：按「残す」的这一帧上 Hiro 给的名字与定目标时的名字不同：停下
         d = Driver(self)
         row = {"id": "r001", "task": "ghl/drink-keep", "names": ["x"] * 4, "values": self.values, "capacity": 3}
         (d.mailbox / "ghl" / "answers.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -928,9 +924,9 @@ class HiroDrinkKeepTest(unittest.TestCase):
                 {"screen": "keep", "rows": bottom, "keep": [351, 1143, 58, 33], "left": 0, "cut": bottom_cut})
 
     def test_a_cut_rows_name_never_decides_alone(self):
-        # 审查（HIRO_READERS.md §11）：截断到四个字以内的描述，Hiro 的整段文字规则会认错（おしゃれハーブティー 截成「好印象」认成
+        # 审查：截断到四个字以内的描述，Hiro 的整段文字规则会认错（おしゃれハーブティー 截成「好印象」认成
         # ルイボスティー，ブーストエキス 或 センブリソーダ 截成「パラメータ」认成 初星水）。列表有下文时先滚动读完整；贴底的行前后
-        # 两次认得不同就停下，从不按残缺的名字「残す」（NO_LLM.md §25）
+        # 两次认得不同就停下，从不按残缺的名字「残す」
         values = {"リカバリドリンク": 0.0, "ブーストエキス": 0.05, "厳選初星ティー": 0.03, "ルイボスティー": 0.02, "おしゃれハーブティー": 0.04,
                   "初星水": 0.01, "センブリソーダ": 0.06}
         for cut_name, whole_name, whole_text in (("ルイボスティー", "おしゃれハーブティー", "好印象+4"), ("初星水", "センブリソーダ", "パラメータ上昇量増加50%(1ターン)")):
@@ -970,3 +966,7 @@ class HiroDrinkKeepTest(unittest.TestCase):
         a = d.step("drink_keep", reading, candidates)
         # 收到的 リカバリドリンク 价值最高，厳選初星ティー 最低：先取消 厳選初星ティー 的勾选（候选 toggle_2 在它的高度）
         self.assertEqual((a["choice"], a["ticked"]), ("toggle_2", True))
+
+
+if __name__ == "__main__":
+    unittest.main()

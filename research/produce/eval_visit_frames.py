@@ -1,12 +1,12 @@
-"""相谈、特别指导、饮料保留、卡牌编辑画面读取的离线评估（GHL 的 docs/maagakumasu/NO_LLM.md §8 a-R、§11 #12）。
+"""相谈、特别指导、饮料保留、卡牌编辑画面读取的离线评估。
 
-人工标注来自 GHL 的 fixtures/no-llm/manifest.jsonl（每个有截图的请求的画面类别，及按每 5 个取 1 的字段样本），标注时不看
+人工标注来自实况标注清单 JSONL（每个有截图的请求的画面类别，及按每 5 个取 1 的字段样本），标注时不看
 本读取（tools/decider/visit_screens.py）的结果。本脚本逐帧读取并与标注比较：画面类别在全部帧上（读不出算错），字段只在
 标注为可见的样本帧上；输出 report.json（按种类与类别的计数、混淆表、各字段的正确率）与 mismatches.jsonl（逐项不一致）。
 
-用法（仓库根目录，python 需安装 maafw，例如 beta 的内置 Python）：
-    python research/produce/eval_visit_frames.py --manifest <ghl>/fixtures/no-llm/manifest.jsonl \\
-        --capture-root <采集仓库>/debug/decider --output debug/research/produce/visit_frames
+用法（仓库根目录，python 需安装 maafw，例如 安装了 maafw 的 Python）：
+    python research/produce/eval_visit_frames.py --manifest <manifest.jsonl> \\
+        --capture-root <采集目录>/debug/decider --output debug/research/produce/visit_frames
 """
 
 import sys
@@ -127,7 +127,7 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "debug" / "research" / "produce" / "visit_frames")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--kinds", default=None, help="只评这些种类（逗号分隔），例如 drink_keep")
-    parser.add_argument("--hiro", action="store_true", help="饮料保留并入 Hiro 的读取（环境变量 HIRO_READERS，NO_LLM.md §18）")
+    parser.add_argument("--hiro", action="store_true", help="饮料保留并入 Hiro 的读取")
     args = parser.parse_args()
 
     from produce.analysis import OfflineVision, normalized_image

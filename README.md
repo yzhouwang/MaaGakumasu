@@ -66,10 +66,14 @@
 
 ### 后续计划
 
-- [ ] 初 `LEGEND` 培育适配
+- [ ] 初 `LEGEND` 培育适配（实验性外部决策与 GHL 实况联动分支见 [GHL 实况联动说明](docs/GHL_LIVE.md)）
 - [ ] HIF 培育适配（由于暂时借不到 HIF 高等级账号，开发暂缓）
 - [ ] 更多语言补充
 - [ ] 更多自动培育样本覆盖
+
+## GHL 外部决策联动 (`legend/ghl-live`)
+
+本分支在原版 `MaaGakumasu`（AGPL-3.0）基础上新增了信箱式外部决策与 720p 屏幕读数链路（`tools/decider/`、`tools/headless/run.py`、`agent/produce/`），用于配合 [yzhouwang/ghl](https://github.com/yzhouwang/ghl) 与 [yzhouwang/ghl-maa-bridge](https://github.com/yzhouwang/ghl-maa-bridge) 进行**定期公演『初』 LEGEND** 自动培育。完整说明与启动方式请见 [docs/GHL_LIVE.md](docs/GHL_LIVE.md)。
 
 ## 版本适配
 
@@ -181,6 +185,7 @@ CDK 购买入口：[Mirror 酱官网](https://mirrorchyan.com/zh/projects?rid=Ma
 
 本项目由 **[MaaFramework](https://github.com/MaaXYZ/MaaFramework)** 强力驱动！
 UI 由 [MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia) 大力支持！
+`assets/data/produce_skill_cards.json` 与 `assets/data/produce_reward_items.json`（及 `idols_cards.json`）中的技能卡与道具数据衍生自 [gakumas-tools](https://github.com/gakumas-tools/gakumas-tools)（BSD-3-Clause，详见 [assets/data/GAKUMAS_DATA_LICENSE.txt](assets/data/GAKUMAS_DATA_LICENSE.txt)）。
 
 感谢以下开发者对本项目作出的贡献:
 

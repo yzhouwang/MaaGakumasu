@@ -1,4 +1,4 @@
-"""规则决策者按 GHL 的访问计划执行相谈的强化、删除与刷新（L2）和特别指导（L3）（GHL 的 docs/maagakumasu/NO_LLM.md §5、§11）。
+"""规则决策者按 GHL 的访问计划执行相谈的强化、删除与刷新（L2）和特别指导（L3）。
 
 计划（ghl/plans.jsonl，ghl-maa-plan-v13）的 ops 是数据：每个操作的 id、种类、卡牌与哪一张（copies：single、equivalent、unknown）、
 价格、keep（操作之后须留下的 P）、spendMin（操作之前可花的 P，即画面 P 减 keep，须至少这么多）、after（须先完成的操作）。
@@ -33,7 +33,7 @@ def norm(text):
 
 
 def base(name):
-    # 卡名按 OCR 比较：「タ」常被读成形近的「夕」，「値」读成「值」（选项名已这样处理；审查，GHL 的 NO_LLM.md §24）
+    # 卡名按 OCR 比较：「タ」常被读成形近的「夕」，「値」读成「值」
     return norm(name).replace("夕", "タ").replace("值", "値").rstrip("+")
 
 
@@ -113,7 +113,7 @@ def skip(visit, op, why):
 
 
 def spendable_ok(op, p, price):
-    """付款算法（NO_LLM.md §11 #9）：操作之前 P − keep ≥ spendMin，操作之后 P − price ≥ keep。"""
+    """付款算法：操作之前 P − keep ≥ spendMin，操作之后 P − price ≥ keep。"""
     keep = op.get("keep") or 0
     if op.get("spendMin") is not None and p - keep < op["spendMin"]:
         return False, f"P {p} − keep {keep} < {op['spendMin']}"
@@ -255,7 +255,7 @@ def consult_step(decider, visit, reading):
         return wait("a message is showing")
     if screen in ("notice", "popup", "transition", "story"):
         return wait(f"{screen} during the 相談")
-    # 访问开始的 P 与计划的 P（NO_LLM.md §7）：不符时多读几帧；稳定不符时以画面为准
+    # 访问开始的 P 与计划的 P：不符时多读几帧；稳定不符时以画面为准
     if screen == "main" and reading.get("p") is not None and visit.pknown is None:
         planned = visit.plan.get("p")
         if planned is not None and reading["p"] != planned and visit.pchecks < P_RECHECKS:
@@ -287,7 +287,7 @@ def consult_op(decider, visit, op, reading):
         if not ok:
             return skip(visit, op, why)
         following = [o for o in visit.plan["ops"] if op["id"] in (o.get("after") or []) and visit.ops[o["id"]]["status"] == "todo"]
-        # 刷新之后的服务可行：其余前置操作已完成（刷新本身视为已完成），且可花的 P 够（NO_LLM.md §3、§11 #9）
+        # 刷新之后的服务可行：其余前置操作已完成（刷新本身视为已完成），且可花的 P 够
         feasible = [
             o for o in following
             if all(a == op["id"] or visit.ops.get(a, {}).get("status") == "done" for a in o.get("after") or []) and spendable_ok(o, p, o.get("price") or 0)[0]
@@ -316,7 +316,7 @@ def consult_op(decider, visit, op, reading):
         if button.get("used"):
             return skip(visit, op, f"{word} shows 交換済")
         # 不付比计划更多的 P：按钮上读到的价格高于计划就跳过，读不到就等。低于计划可以付（计划按前面的服务都做了定价，前面的被跳过时
-        # 服务的价格没有涨上去；之后的 P 仍须 ≥ keep）（NO_LLM.md §5.1、§15）
+        # 服务的价格没有涨上去；之后的 P 仍须 ≥ keep）
         price = button.get("price")
         if price is None:
             return wait(f"{op['id']}: the {word} button's price is not read")
@@ -384,7 +384,7 @@ def consult_op(decider, visit, op, reading):
             skip(visit, op, "; ".join(problems))
             return tap(reading["cancel"], f"{op['id']}: {'; '.join(problems)}: cancel", "キャンセル") if reading.get("cancel") else stop("cannot cancel a wrong dialog")
         if not reading.get("confirm"):
-            # 确认按钮没有读到：不发出付款，等下一帧（没有进展时由 NO_PROGRESS 停止；审查，NO_LLM.md §24）
+            # 确认按钮没有读到：不发出付款，等下一帧
             return wait(f"{op['id']}: the dialog's {word} button is not read")
         start_payment(visit, op, "service", {"p": before, "price": visit.price, "card": op["card"], "verb": word, "button": service})
         visit.pay["stage_back"] = "dialog"
@@ -509,7 +509,7 @@ def customize_op(decider, visit, op, reading, ids, request):
         start_payment(visit, op, "customize", {"p": p, "price": cost, "card": op["card"]})
         visit.pay["stage_back"] = "option"
         answer = {"choice": "execute", "reason": f"{op['id']}: customize {op['card']} with {op.get('option')} ({cost} P)",
-                  # 付款的数字也在新截图上核对：卡名、P 与花费的气泡（NO_LLM.md §11 #4）
+                  # 付款的数字也在新截图上核对：卡名、P 与花费的气泡
                   "checks": [{"roi": [180, 150, 400, 56], "text": base(op["card"])}, {"roi": P_COUNTER_ROI, "text": str(p)},
                              {"roi": CUSTOMIZE_COST_ROI, "text": str(cost)}], "op": op["id"]}
         return answer
@@ -545,7 +545,7 @@ def deck_answer(decider, visit, request):
 
 def deck_edit_step(decider, visit, reading, request):
     """
-    事件或效果的选卡（list_free）：只在 GHL 的答复给出与画面相同的操作时执行（这是「这一次选卡归事件所有」的证据，NO_LLM.md §11 #3），
+    事件或效果的选卡（list_free）：只在 GHL 的答复给出与画面相同的操作时执行，
     找到答复的卡后按动作按钮（不可撤回：只发一次，之后只观察），有确认框时核对卡名再确认；画面离开即完成。返回答复或 None（交给调用方）。
     """
     screen = reading.get("screen")
@@ -556,7 +556,7 @@ def deck_edit_step(decider, visit, reading, request):
         else:
             pay["frames"] += 1
             if screen == "transition":
-                # 没有标签的画面：可能是确认框的遮罩盖住了标签，不算选卡已关闭（审查，NO_LLM.md §24）
+                # 没有标签的画面：可能是确认框的遮罩盖住了标签，不算选卡已关闭
                 return wait("the edit was sent: no label on this frame (a dialog's dim, or the picker closing)")
             if screen == "left":
                 visit.ops = {"edit": {"status": "done"}}
@@ -564,7 +564,7 @@ def deck_edit_step(decider, visit, reading, request):
                 return {"choice": "done", "reason": f"the {pay['baseline']['verb']} of {pay['baseline']['card']} is done: the picker closed"}
             if screen == "dialog" and pay["kind"] == "deck_action":
                 if reading.get("paid"):
-                    # 确认框有 P 的增减：这是相谈的付费删除或强化，不是效果的免费选卡（NO_LLM.md §15）
+                    # 确认框有 P 的增减：这是相谈的付费删除或强化，不是效果的免费选卡
                     visit.pay = None
                     return tap(reading["cancel"], "a dialog with a P line is a paid service, not an effect's pick: cancel", "キャンセル") \
                         if reading.get("cancel") else stop("a dialog with a P line and no キャンセル read")
@@ -601,7 +601,7 @@ def deck_edit_step(decider, visit, reading, request):
         return stop("deck edit: GHL's answer names no card")
     if want_op == "delete" and target.get("copies") not in ("single", "equivalent"):
         # 删除只在 GHL 说得出是哪一张时执行：同名的几张有不同的定制、牌组里同时有 X 与 X+（只靠 OCR 的「+」区分），或答复没有
-        # copies（旧的 GHL 只给 equivalent）都停下（审查，GHL 的 NO_LLM.md §24）
+        # copies（旧的 GHL 只给 equivalent）都停下
         return stop(f"deck edit: copies of {name} cannot be told apart ({target.get('copies')}); stopped for a person")
     checks = [{"roi": LABEL_ROI, "text": word}]
     upgraded = False if want_op == "upgrade" else target.get("upgraded")

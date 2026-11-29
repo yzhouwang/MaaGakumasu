@@ -1,11 +1,11 @@
-"""战斗画面识别的离线评估：用人工读数（GHL 实况夹具）核对 tools/decider/ghl_frame.py 的每个字段。
+"""战斗画面识别的离线评估：用人工读数（实况夹具）核对 tools/decider/ghl_frame.py 的每个字段。
 
-人工读数来自 GHL（gakumas-headless-lab）的 fixtures/maa-live/<run>.json：每个决策的 f 为该截图的 LiveFrame，
+人工读数来自实况夹具 JSON：每个决策的 f 为该截图的 LiveFrame，
 mailbox 为采集信箱相对采集仓库根目录的路径。手牌按信箱 decisions.jsonl 中请求的卡牌框识别：可出的牌在候选中，
 不可出的牌在 state.unplayable_card_boxes 中，两者合起来才是整手牌。
 
-用法（仓库根目录，python 需安装 maafw，例如 beta 的内置 Python）：
-    python research/produce/eval_battle_frames.py --fixture <ghl>/fixtures/maa-live/sonnet-2026-10-21.json \\
+用法（仓库根目录，python 需安装 maafw，例如 安装了 maafw 的 Python）：
+    python research/produce/eval_battle_frames.py --fixture <fixture.json> \\
         --capture-root <采集仓库根目录> --output debug/research/produce/frame_reader
 
 输出 report.json（按字段与画面类型统计）与 mismatches.jsonl（逐帧不一致），控制台打印汇总表。
@@ -77,7 +77,7 @@ def label_fields(label, read, layout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--fixture", action="append", required=True, help="GHL fixtures/maa-live/<run>.json，可重复")
+    parser.add_argument("--fixture", action="append", required=True, help="实况夹具 JSON 路径，可重复")
     parser.add_argument("--capture-root", type=Path, default=ROOT, help="夹具中 mailbox 路径的根目录")
     parser.add_argument("--output", type=Path, default=ROOT / "debug" / "research" / "produce" / "frame_reader")
     parser.add_argument("--limit", type=int, default=0, help="每个夹具最多评估的帧数，0 为全部")

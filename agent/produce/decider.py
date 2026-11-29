@@ -15,7 +15,7 @@
 - stopped.json：任务因未知画面等原因停止时的记录（原因、请求 id、画面），等人处理。
 
 决策者只返回候选 id，点击仍由 Agent 按候选框执行；答复不在候选中时视为无效并回退。答复可另给 expect：点击目标处应读到的文字，
-守卫读到才点击（GHL 的 docs/maagakumasu/NO_LLM.md §6）。
+守卫读到才点击。
 """
 
 import os
@@ -61,7 +61,7 @@ RECEIPT_KINDS = ("consult", "customize", "drink_keep", "deck_edit")
 
 class RunStopped(Exception):
     """
-    严格模式（--no-llm）下的停止结果（GHL 的 docs/maagakumasu/NO_LLM.md §16、STAGE2_PLAN_V2 §5.2 L0）：答复超时、无效、决策者要求停止、
+    严格模式（--no-llm）下的停止结果：答复超时、无效、决策者要求停止、
     请求写不进信箱，或停止闩已落下。不同于 fallback：ask() 不返回 None 让调用方执行原有逻辑，而是写下 stopped.json、落下停止闩并
     抛出本异常；动作因此失败，runner 看到 stopped.json 即停止任务。
     """
@@ -85,7 +85,7 @@ class ExternalDecider:
     def strict(self) -> bool:
         """
         严格模式：外部决策者以 --no-llm 启动时在信箱写下 mode.json（strict 为 true）。严格模式下各交互画面的处理不执行原有的
-        fallback、不交还原有流程，consumed 在行动之后才写（GHL 的 docs/maagakumasu/NO_LLM.md §11）。
+        fallback、不交还原有流程，consumed 在行动之后才写。
         """
         try:
             return json.loads((self.mailbox / "mode.json").read_text(encoding="utf-8")).get("strict") is True
@@ -127,7 +127,7 @@ class ExternalDecider:
         strict = self.strict
         if strict and STOP["latched"]:
             # 停止闩已落下（本进程停过，或载入时信箱中已有 stopped.json）：不再提出请求，也不让调用方执行原有逻辑。先于候选为空的
-            # 返回（审查，GHL 的 NO_LLM.md §24）
+            # 返回
             raise RunStopped(STOP.get("reason") or "停止闩已落下")
         if not candidates:
             return None
@@ -172,7 +172,7 @@ class ExternalDecider:
                     time.sleep(POLL_INTERVAL)
                     continue
                 if strict and response.get("stop"):
-                    # 决策者要求停止（读取失败、GHL 不可达等，NO_LLM.md §16）：没有可用的候选也不执行原有逻辑
+                    # 决策者要求停止：没有可用的候选也不执行原有逻辑
                     self._stop_run(request_id, kind, f"决策者要求停止：{response.get('reason', '')}")
                 chosen = next((item for item in candidates if item["id"] == response.get("choice")), None)
                 if chosen is None:
@@ -184,7 +184,7 @@ class ExternalDecider:
                 logger.success(f"外部决策：{kind} 选择 {chosen['id']}（{chosen.get('label', '')}）{response.get('reason', '')[:80]}")
                 if not strict or kind not in RECEIPT_KINDS:
                     # 严格模式下逐步画面的 consumed 在行动之后由回执写（record_receipt），只写一次；其余种类此时写下实际采用的选择
-                    # 与答复的来源（ghl、harness-rule 等，NO_LLM.md §16：每个实际采用的动作都有记录）
+                    # 与答复的来源
                     self._consumed(request_id, chosen["id"], "decider", via=response.get("source"))
                 result = {**chosen, "reason": response.get("reason", ""), "request_id": request_id}
                 if isinstance(response.get("x"), int) and isinstance(response.get("y"), int):
@@ -236,7 +236,7 @@ class ExternalDecider:
     def record_receipt(self, request_id, choice, dispatched, point=None, why: str = ""):
         """
         Agent 按答复行动的回执（receipts/<请求 id>.json）：dispatched 为 True（已发出输入）、False（未发出）或 "claimed"
-        （不可撤回的输入发出之前先记下：之后没有最终回执即为结果未定，GHL 的 docs/maagakumasu/NO_LLM.md §11）。
+        。
         最终回执写下 consumed（严格模式下只在这里写一次）：发出为该选择；未发出时（守卫拒绝、画面已变）choice 为 null、
         source 为 guard 或 changed，GHL 据此知道 Agent 什么也没做。
         """
@@ -297,7 +297,7 @@ INTERACTIVE_SAFE_AREAS = ([0, 150, 720, 880], [0, 1030, 720, 110])
 TARGET_CHANGED = 12.0
 # 一次访问中守卫拒绝的点击达到此数时停止任务
 GUARD_REFUSALS = 3
-# 停止闩：任务因等人处理而停止后，本进程不再发出任何点击或滑动（GHL 的 docs/maagakumasu/NO_LLM.md §6）
+# 停止闩：任务因等人处理而停止后，本进程不再发出任何点击或滑动
 STOP = {"latched": False, "reason": None}
 # 最近一次交互循环是否为严格模式（答复带 strict：规则决策者），供调用方决定是否还可交给原有固定流程
 LAST_LOOP = {"strict": False}

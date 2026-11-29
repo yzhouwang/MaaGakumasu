@@ -1,4 +1,4 @@
-"""把一帧战斗画面的离线识别结果整理为 GHL（gakumas-headless-lab）的实况帧 LiveFrame。
+"""把一帧战斗画面的离线识别结果整理为 GHL（yzhouwang/ghl）的实况帧 LiveFrame。
 
 GHL 的影子回放与决策模型按 LiveFrame 读取战斗状态（src/bridge/maaShadow.ts）：
 - t：剩余回合（大号数字，含当前回合）；tAdd：日程外追加的回合；

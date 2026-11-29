@@ -1,4 +1,4 @@
-"""相谈、特别指导、饮料保留、卡牌编辑画面的读取：画面类别与执行器用到的字段（GHL 的 docs/maagakumasu/NO_LLM.md §4）。
+"""相谈、特别指导、饮料保留、卡牌编辑画面的读取：画面类别与执行器用到的字段。
 
 每个读取函数只依赖画面数组与 ocr(array, roi) -> [{"text", "confidence", "box"}]（文字已 NFKC 归一化）：规则决策者与离线检查
 用 OfflineVision（tools/decider/ghl_readings.py 的 texts），测试用替身。只读画面，不推断牌组；读不到的字段为 None，不取默认值。
@@ -536,10 +536,9 @@ def read_deck_edit(frame):
 READERS = {"consult": read_consult, "customize": read_customize, "drink_keep": read_drink_keep, "deck_edit": read_deck_edit}
 
 
-# 饮料保留的第二个读取（hiro_drinks.HiroDrinks，GHL 的 docs/maagakumasu/NO_LLM.md §18）：用它的进程设定；None 为只用本读取
+# 饮料保留的第二个读取：用它的进程设定；None 为只用本读取
 HIRO_DRINKS = None
-# Hiro 的行高与本读取的勾选框中心之差的上限：贴底的行实测差 34，相邻两行相距至少约 80（另一会话 legend/hiro-drink 的测量，
-# GHL 的 HIRO_READERS.md §10）
+# Hiro 的行高与本读取的勾选框中心之差的上限：贴底的行实测差 34，相邻两行相距至少约 80
 HIRO_ROW_REACH = 40
 
 
@@ -577,7 +576,7 @@ def merge_hiro_drinks(reading, hiro):
         if k not in used:
             rows.append(dict(own, name=None, drink_id=None, y=int(center(own))))
     rows.sort(key=lambda row: row["y"])
-    # 「列表还有下文」取两者任一（多一次滚动，不会少读一行；HIRO_READERS.md §10：只有 Hiro 这么说的 10 帧都对）
+    # 「列表还有下文」取两者任一
     merged = dict(reading, rows=rows, cut=bool(reading.get("cut")) or not hiro.get("complete"), reader="hiro+ours")
     if merged.get("left") is None and hiro.get("select_left") is not None:
         merged["left"] = hiro["select_left"]

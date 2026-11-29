@@ -8,7 +8,7 @@
     python tools/decider/opus_decider.py --dry-run          # 不调用模型，直接回答 fallback，用于联调
     python tools/decider/opus_decider.py --ghl              # GHL 优先：GHL 的决策模型能答的由它答，其余照常问 LLM
 
---ghl：GHL（gakumas-headless-lab）的实况桥（scripts/maa/live.ts，配合 ghl_readings.py --follow 与决策模型服务）
+--ghl：GHL（yzhouwang/ghl）的实况桥（ghl-maa-bridge live，配合 ghl_readings.py --follow 与决策模型服务）
 把它对每个请求的选择写入信箱的 ghl/answers.jsonl。本决策者对范围内的请求先等 GHL 的选择（--ghl-wait 秒；周与职业课画面
 --ghl-wait-week 秒，游戏在这些画面不计时，GHL 偶尔答得慢时宁可多等），
 采用决策模型在本请求候选中的最优项；GHL 跳过、超时或没有可执行的候选时照常问 LLM（--ghl-only 时回答 fallback）。
@@ -30,7 +30,7 @@ GHL 的等待从请求提出时算起，模型调用不超过 Agent 剩余的等
 （ghl/plans.jsonl，按 session_key），本决策者把计划附在这次访问各步的提示中，模型只负责执行（第一步等计划至多
 --ghl-wait 秒）。GHL 不作计划（状态不可靠等）时照常由模型决定。
 
---no-llm（GHL 的 docs/maagakumasu/NO_LLM.md）：不问任何模型，claude 不被调用（调用处直接报错）。相谈、特别指导、饮料保留与
+--no-llm：不问任何模型，claude 不被调用（调用处直接报错）。相谈、特别指导、饮料保留与
 卡牌编辑由规则决策者（rule_decider.py）读截图、按脚本作答（source 为 rule）；其余请求取 GHL 的选择，决策模型没有答复时取
 GHL 参照策略（战斗 B4、其余 B1v2）在同一行的选择，GHL 没有这一行时回答原有逻辑的选择（fallback）。隐含 --ghl。
 """
@@ -134,7 +134,7 @@ def read_ghl_plans(path: Path) -> dict:
 
 def no_llm_response(request: dict, why: str, reference):
     """
-    --no-llm 下 battle、week、reward、class_option 没有 GHL 的选择时的答复（GHL 的 docs/maagakumasu/NO_LLM.md §16）：
+    --no-llm 下 battle、week、reward、class_option 没有 GHL 的选择时的答复：
     - GHL 在时限内没有答复（实况桥不可达或卡住），或 GHL 跳过了这一请求（读取失败：周画面没读到、手牌在发牌中等）：停止，
       答复带 stop，choice 为空（Agent 不执行原有逻辑，写 stopped.json）；
     - 否则（GHL 的决策模型没有答复、其选择不在候选中）：先取 GHL 参照策略在同一行的选择；仍没有时取 Harness 自己的规则
@@ -558,13 +558,13 @@ class Decider:
             import visit_screens
             from hiro_drinks import HiroDrinks
 
-            # 设了 HIRO_READERS 时饮料保留并入 Hiro 的读取（sidecar，NO_LLM.md §18）
+            # 设了 HIRO_READERS 时饮料保留并入 Hiro 的读取
             visit_screens.HIRO_DRINKS = HiroDrinks.from_env()
             vision = OfflineVision(ROOT / "assets" / "resource" / "base", self.mailbox / "vision_log")
             self.rule = RuleDecider(
                 self.mailbox, lambda array, roi: texts(vision, array, roi), lambda path: normalized_image(read_image(path)), stop_after=self.args.stop_after
             )
-            # 等 GHL 的访问计划与饮料保留答复：本 Decider 的 --ghl-wait（--no-llm 时 60 秒；NO_LLM.md §5.4、§21）
+            # 等 GHL 的访问计划与饮料保留答复：本 Decider 的 --ghl-wait
             self.rule.ghl_wait = self.args.ghl_wait
         return self.rule
 
@@ -592,7 +592,7 @@ class Decider:
         if getattr(self.args, "no_llm", False) and request["kind"] in RULE_KINDS:
             started = time.time()
             answer = self.rule_decider().answer(request)
-            # strict：Agent 的交互循环不把访问交还原有流程，上限或多次无效时停止任务（NO_LLM.md §5.5）
+            # strict：Agent 的交互循环不把访问交还原有流程，上限或多次无效时停止任务
             response = {"id": request["id"], **answer, "source": "rule", "strict": True, "meta": {"seconds": round(time.time() - started, 1)}}
             if response["choice"] not in ids:
                 # 旧协议的请求（例如回放的存档信箱）没有规则要的候选（stop、keep 等）：答 wait 并记下想要的动作，不算 fallback
@@ -602,7 +602,7 @@ class Decider:
                     for key in ("x", "y", "expect", "checks"):
                         response.pop(key, None)
                 else:
-                    # 没有 wait 可答：停止，不回退原有逻辑（NO_LLM.md §16）
+                    # 没有 wait 可答：停止，不回退原有逻辑
                     response = {"id": request["id"], "choice": None, "stop": True, "reason": f"rule answer {wanted!r} is not a candidate, and wait is not offered",
                                 "source": "stop"}
             self.finish(path, request, {}, "", response)
@@ -670,7 +670,7 @@ class Decider:
 
     def finish(self, path: Path, request: dict, reading: dict, prompt: str, response: dict):
         """
-        写入决策日志与答复，并记入交给模型的决策摘要。先写日志再写答复（GHL 的 docs/maagakumasu/NO_LLM.md §11）：答复一旦可见，
+        写入决策日志与答复，并记入交给模型的决策摘要。先写日志再写答复：答复一旦可见，
         规则决策者的访问状态（待定的付款等）已经在日志中，决策者此时中断，重启后也不会把同一个操作再发一次。
         """
         with open(self.mailbox / "decisions.jsonl", "a", encoding="utf-8") as log:
@@ -700,11 +700,11 @@ class Decider:
         (self.mailbox / "requests").mkdir(parents=True, exist_ok=True)
         (self.mailbox / "responses").mkdir(parents=True, exist_ok=True)
         if getattr(self.args, "no_llm", False):
-            # 严格模式在 Agent 的第一个输入之前就成立：Agent 读到 mode.json 即不再执行原有的 fallback（NO_LLM.md §11）
+            # 严格模式在 Agent 的第一个输入之前就成立：Agent 读到 mode.json 即不再执行原有的 fallback
             mode = {"protocol": "no-llm-v1", "strict": True, "stop_after": self.args.stop_after, "pid": os.getpid(), "at": time.time()}
             write_atomic(self.mailbox / "mode.json", mode)
             if os.environ.get("HIRO_READERS"):
-                # 设了 HIRO_READERS：先加载规则决策者并在后台启动 Hiro 的 sidecar，第一次饮料保留不必等（NO_LLM.md §21）
+                # 设了 HIRO_READERS：先加载规则决策者并在后台启动 Hiro 的 sidecar，第一次饮料保留不必等
                 self.rule_decider()
                 import visit_screens
 
@@ -757,7 +757,7 @@ def parse_args(argv=None):
     if args.stop_after and not args.no_llm:
         parser.error("--stop-after needs --no-llm")
     if args.ghl_wait is None:
-        # --no-llm 下等不到 GHL 就停止（NO_LLM.md §16），多等一些：回放中 GHL 排队的答复在请求之后 21 到 70 秒到达；
+        # --no-llm 下等不到 GHL 就停止，多等一些：回放中 GHL 排队的答复在请求之后 21 到 70 秒到达；
         # 仍在 Agent 严格模式的 90 秒之内
         args.ghl_wait = NO_LLM_GHL_WAIT if args.no_llm else 20.0
     if args.no_llm and args.agent_timeout is None:

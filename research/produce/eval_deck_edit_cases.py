@@ -1,4 +1,4 @@
-"""卡牌编辑在存档画面上的回归（GHL 的 docs/maagakumasu/NO_LLM.md §8 a-K）。
+"""卡牌编辑在存档画面上的回归。
 
 两组存档画面，由真实的读取（tools/decider/visit_screens.py）、真实的规则决策者与 Agent 的守卫（agent/produce/guard.py）
 逐帧处理：决策者答点击时，守卫在同一帧上核对（目标处的文字、画面上的核对项、禁止的文字），记下「控制器轨迹」（每帧的

@@ -1,10 +1,10 @@
-"""Agent 的四个访问处理在 MaaFramework 中、由不问模型的决策者作答时的检验（GHL 的 docs/maagakumasu/NO_LLM.md §8 b2、§11）。
+"""Agent 的四个访问处理在 MaaFramework 中、由不问模型的决策者作答时的检验。
 
 信箱回放（b1）只检验决策者进程；本脚本让生产代码的处理本身运行：MaaFramework 在本进程中载入资源，注册 Agent 的
 ProduceConsultExternal、ProduceCustomizeExternal、ProduceDeckEditExternal、ProduceKeepDrinkAuto，控制器（FrameController）
 按顺序给出一次存档访问的画面（每个输入、每个等待的答复之后换下一帧）并记下输入；真实的决策者进程（tools/decider/opus_decider.py --no-llm，
-PATH 上没有 claude）作答；GHL 的计划与答复由本脚本按存档写入信箱（替身：计划取自 GHL 的 fixtures/no-llm/visits.jsonl，
-饮料保留与卡牌编辑的答复取自 GHL 的 scripts/maa/no-llm-drink-answers.ts、no-llm-deck-edit-answers.ts 对同一帧的作答）。
+PATH 上没有 claude）作答；桥的计划与答复由本脚本按存档写入信箱（计划取自 visits.jsonl，
+饮料保留与卡牌编辑的答复取自对应帧的离线答复文件）。
 
 存档的帧跟随当时 Claude 的点击，规则决策者的点击之后的画面不一定是它的点击造成的，所以这里只检验机制，不检验买了什么：
 1. 没有模型作答：答复的 source 都是 rule；决策者日志中没有模型调用；
@@ -12,7 +12,7 @@ PATH 上没有 claude）作答；GHL 的计划与答复由本脚本按存档写�
 3. 每个输入都有回执：控制器收到的每个点击、滑动，都对应一个已发出的回执（同一请求、同一位置）；停止之后没有输入；
 4. 以完成（决策者答 done，处理返回）或停止（stopped.json、停止闩、任务停止）结束，步数在预算之内。
 
-用法（仓库根目录，python 需安装 maafw，例如 beta 的内置 Python）：
+用法（仓库根目录，python 需安装 maafw，例如 安装了 maafw 的 Python）：
     python research/produce/eval_handlers.py --ghl <GHL 工作树> --capture-root <采集仓库>/debug/decider \\
         --drink-answers <drink-answers.jsonl> --deck-answers <deck-answers.jsonl> --output debug/research/produce/handlers
 """
@@ -39,7 +39,7 @@ ENTRIES = {
     "deck_edit": ("ProduceDeckEditExternal", {"ProduceDeckEditExternal": {"recognition": "DirectHit", "next": []}}),
     "drink_keep": ("ProduceKeepDrinkFlag", {"ProduceKeepDrinkFlag": {"recognition": "DirectHit", "next": []}}),
     # 主循环的入口：只保留相谈的两个后继（严格模式的节点与原有的商店标志），检验相谈画面走规则决策者而不是商店节点
-    # （GHL 的 docs/maagakumasu/NO_LLM.md §15）；访问结束之后入口找不到后继，任务在超时后结束
+    # ；访问结束之后入口找不到后继，任务在超时后结束
     "consult_entry": ("ProduceEntry", {"ProduceEntry": {"next": ["[JumpBack]ProduceConsultExternalStrict", "[JumpBack]ProduceShoppingFlag"], "timeout": 5000}}),
 }
 CASES = [

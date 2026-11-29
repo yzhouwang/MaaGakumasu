@@ -1,5 +1,5 @@
 """
-饮料保留画面的第二个读取：hiro-gakumas-hero 的 read_pdrink_max（GHL 的 docs/maagakumasu/NO_LLM.md §17、§18）。
+饮料保留画面的第二个读取：hiro-gakumas-hero 的 read_pdrink_max。
 
 Hiro 的代码不在本仓库：从仓库之外的克隆（d167396，AGPL-3.0-or-later，其中 vision/items.py 等为 GPL-3.0）导入，在自己的
 进程里运行（sidecar），本仓库只有这一段调用它的代码。OCR 用本仓库的 MaaFramework（与 Hiro 的 ocr_boxes 约定相同的接口），
@@ -108,7 +108,7 @@ class HiroDrinks:
 
     def warm(self):
         """
-        在后台先启动 sidecar（加载 Hiro 的模型与主数据要时间），第一次饮料保留不必等它（审查 P1，GHL 的 NO_LLM.md §21）。
+        在后台先启动 sidecar（加载 Hiro 的模型与主数据要时间），第一次饮料保留不必等它。
         启动失败只记一行，之后的 read 照常按需重启。
         """
 

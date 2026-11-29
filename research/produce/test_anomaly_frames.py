@@ -1,4 +1,4 @@
-"""非凡（アノマリー）HUD 字段从画面到 GHL 帧的链路（GHL docs/integration/ANOMALY_READINESS.md §5，B4）。
+"""非凡（アノマリー）HUD 字段从画面到 GHL 帧的链路。
 
 第一部分不读截图：anomaly_block 只在读取器确认非凡 HUD 时给出 anomaly 字段，读不到的为 None，热意取自 Buff 列，
 逻辑与感性的帧没有这个键。
@@ -6,7 +6,7 @@
 目录时，用真实的 MaaFramework OCR 与模板匹配读取每一帧，核对姿态、阶段、全力值、下一姿态与回合、保留张数与上限、
 热意，并核对 ghl_frame 的 anomaly 字段；设置 ANOMALY_FRAMES_OUT 时把各帧的 GHL 帧写入该文件（GHL 的回放测试用）。
 需要 MaaGakumasu.app 的 Python（maafw），且单独运行（与其他测试模块同一进程时 maafw 无法再创建 Resource，读帧部分会跳过）：
-    ANOMALY_FRAMES_DIR=<目录> $APPPY -m unittest research.produce.test_anomaly_frames
+    ANOMALY_FRAMES_DIR=<目录> python -m unittest research.produce.test_anomaly_frames
 """
 
 import json

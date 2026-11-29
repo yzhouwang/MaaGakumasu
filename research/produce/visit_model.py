@@ -1,11 +1,11 @@
-"""相谈与特别指导画面的模型：按游戏的规则给出读数、接受规则决策者的点击，用来在没有游戏的情况下检验执行器（GHL 的 docs/maagakumasu/NO_LLM.md §8 a-E、§11 #13）。
+"""相谈与特别指导画面的模型：按游戏的规则给出读数、接受规则决策者的点击，用来在没有游戏的情况下检验执行器。
 
 模型只模拟读数（与 tools/decider/visit_screens.py 的输出同形），不画图：主画面（P、强化与删除按钮的价格与交換済、刷新次数）、
 强化与删除列表（卡牌网格，每格的图案指纹按卡名给出：同名的不同强化状态图案相同，与游戏一致；可滚动，一屏三行）、确认框、
 提示条（要点掉）、特别指导的列表、选中卡牌后的菜单、预览（选项、价格、あと N回、カスタマイズ上限、选中项与费用）、结束确认框。
 点击按框归到控件；付款改变 P、按钮与牌组。故障（FAULTS）在指定的时刻改变模型的行为。
 
-oracle(case, fault) 只按计划与规则（NO_LLM.md §3、§5、§11 #9）独立写出预期：各操作完成或跳过、按顺序的付款、最终的 P。
+oracle(case, fault) 只按计划与规则独立写出预期：各操作完成或跳过、按顺序的付款、最终的 P。
 模型与执行器、oracle 互不调用。
 """
 
@@ -477,7 +477,7 @@ def oracle(case, fault="none"):
             if (op.get("spendMin") is not None and p - keep < op["spendMin"]) or p - price < keep:
                 status[op["id"]] = "skipped"
                 continue
-            # 价格高于计划的：跳过（低于计划的照付，NO_LLM.md §12 #14）
+            # 价格高于计划的：跳过
             if op.get("price") is not None and price > op["price"]:
                 status[op["id"]] = "skipped"
                 continue

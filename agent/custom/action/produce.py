@@ -71,7 +71,7 @@ class ProduceConsultExternal(CustomAction):
         if not decider:
             return True
         # 最后一次相谈要强化、购买、刷新后再强化和购买：50 步不够（2026-10-29 第 50 步时还剩 583 P）；严格模式（规则决策者）下
-        # 找卡逐格点选，步数由决策者的预算管（GHL 的 docs/maagakumasu/NO_LLM.md §5.5：200 步），这里放宽到 210
+        # 找卡逐格点选，步数由决策者的预算管，这里放宽到 210
         return run_interactive(
             context, decider, "consult", is_done=lambda image: False,
             session_key=f"consult-{time.strftime('%Y%m%d-%H%M%S')}", screen_info={"type": "consult"}, max_steps=210 if decider.strict else 80,
@@ -103,7 +103,7 @@ class ProduceConsultStrictReady(CustomRecognition):
     """
     严格模式（规则决策者，--no-llm）下主循环遇到相谈画面时命中，交给 ProduceConsultExternal，而不是原有的商店节点
     （ProduceShoppingFlag 之后的 ProduceShoppingBuySale、ProduceShoppingBuy、ProduceShoppingDecide 会按模板购买）。
-    相谈通常经事件进入；中途停止后重新启动、处理提前结束等情况下主循环会直接看到相谈画面（GHL 的 docs/maagakumasu/NO_LLM.md §15）。
+    相谈通常经事件进入；中途停止后重新启动、处理提前结束等情况下主循环会直接看到相谈画面。
     非严格模式不命中，原有流程不变。
     """
 
@@ -250,7 +250,7 @@ class ProduceCustomizeExternal(CustomAction):
                 if not (strict and asked):
                     return True
                 # 严格模式：画面离开特别指导之后再问决策者一次（它独立读这一帧），由它答 done 结束访问（--stop-after 在此停止任务），
-                # 答 wait 再看下一帧；不交还原有流程（GHL 的 docs/maagakumasu/NO_LLM.md §15）
+                # 答 wait 再看下一帧；不交还原有流程
                 chosen = decider.ask(
                     "customize", image, self.LEFT_CANDIDATES, fallback="done",
                     context={"session_key": session_key, "step": asked}, stopping=lambda: context.tasker.stopping,
@@ -290,7 +290,7 @@ class ProduceCustomizeExternal(CustomAction):
                 overlays += 1
                 if overlays >= self.OVERLAY_TRIES:
                     if strict:
-                        # 严格模式不交还原有流程，也不只返回 False（不停止任务）：落下停止闩、写 stopped.json（NO_LLM.md §6）
+                        # 严格模式不交还原有流程，也不只返回 False（不停止任务）：落下停止闩、写 stopped.json
                         return stop_task(context, decider, "customize", None, "严格模式：特别指导被盖住且关不掉")
                     ProduceCustomizeExternal._overlay_rounds += 1
                     if ProduceCustomizeExternal._overlay_rounds >= self.OVERLAY_ROUNDS:
@@ -554,7 +554,7 @@ class ProduceChooseRewardExternal(CustomAction):
         image, offers = self._settled_offers(context)
         if offers is None:
             if decider.strict and decider.handles("reward"):
-                # 严格模式不回退到原有的奖励选择：读不出奖励的布局就停下等人（审查，GHL 的 NO_LLM.md §24）
+                # 严格模式不回退到原有的奖励选择：读不出奖励的布局就停下等人
                 decider.stop_without_request("reward", "the reward layout was not read")
             return self.fallback(context)
         image = image.copy()

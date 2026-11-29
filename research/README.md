@@ -15,7 +15,7 @@
 
 ## 培育实验入口
 
-以下命令从仓库根目录执行，`python` 可换成 beta 的内置 Python 路径：
+以下命令从仓库根目录执行，`python` 可换成 安装了 maafw 的 Python 路径：
 
 ```powershell
 python research/produce/report_produce_session.py <会话目录> --capture-root <采集目录> --output debug/research/produce/report
@@ -27,18 +27,23 @@ python research/produce/analyze_choices.py <已验收报告根目录> --output d
 python research/produce/test_reporting.py
 python research/produce/test_produce_decisions.py
 python research/produce/test_external_decider.py
-python research/produce/eval_battle_frames.py --fixture <GHL>/fixtures/maa-live/<run>.json --capture-root <采集仓库根目录> --output debug/research/produce/frame_reader
+python research/produce/eval_battle_frames.py --fixture <fixture.json> --capture-root <采集目录> --output debug/research/produce/frame_reader
+python research/produce/eval_visit_frames.py --manifest <manifest.jsonl> --capture-root <采集目录> --output debug/research/produce/visit_reader
 python research/produce/test_battle_frames.py
-python tools/decider/ghl_readings.py --mailbox <采集仓库根目录>/debug/decider/mailbox --out debug/research/produce/ledger/<run>-readings.jsonl
+python research/produce/test_anomaly_frames.py
+python research/produce/compose_anomaly_frames.py --help
+python tools/decider/ghl_readings.py --mailbox <采集目录>/debug/decider/mailbox --out debug/research/produce/ledger/<run>-readings.jsonl
 python tools/decider/ghl_readings.py --mailbox debug/decider/mailbox --follow
+python tools/decider/opus_decider.py --mailbox debug/decider/mailbox --no-llm --ghl
 python research/produce/test_ghl_readings.py
+python research/produce/test_rule_decider.py
 ```
 
-`eval_battle_frames.py` 用 GHL（gakumas-headless-lab）实况夹具中的人工读数逐字段核对战斗画面识别（课程/考试 HUD、Buff、手牌、饮料），输出按字段统计的 `report.json` 与逐帧不一致的 `mismatches.jsonl`；需要安装 maafw，人工读数与采集信箱均不入库。`test_battle_frames.py` 为替身 OCR 与合成图像的回归。
+`eval_battle_frames.py` 与 `eval_visit_frames.py` 用 `ghl-maa-bridge` 实况夹具逐字段核对战斗/访问画面识别（课程/考试 HUD、Buff、手牌、饮料、周数与奖励/指导读数），输出 `report.json` 与 `mismatches.jsonl`；需要安装 maafw。`test_battle_frames.py` 与 `test_anomaly_frames.py` 为替身 OCR 与合成图像的回归；`compose_anomaly_frames.py` 从空白/异常画面截图合成回归测试帧。
 
-`tools/decider/ghl_readings.py` 从决策信箱逐条读出 GHL 牌组账本（`src/bridge/maaLedger.ts`）所需的画面读数：战斗帧、奖励的种类、候选名称与剩余次数、行动选择画面的周数与成长加成、特别指导与相谈画面的 P 点数，特别指导改造预览中的卡牌、菜单选项与选中项，以及相谈（商店）交換確認对话框中的商品与交换前后的 P 点数；只读画面，不推断牌组。`--follow` 为实况模式：监视 `requests/`，请求一写入就读画面并追加到 `ghl/readings.jsonl`，供 GHL 的实况桥（`scripts/maa/live.ts`）即时作答；不写 `responses/`。`test_ghl_readings.py` 为替身 OCR 的回归。
+`tools/decider/ghl_readings.py` 从决策信箱逐条读出 `ghl-maa-bridge` 牌组账本（`src/bridge/maaLedger.ts`）所需的画面读数：战斗帧、奖励种类、候选名称与剩余次数、行动选择画面的周数与成长加成、特别指导与相谈画面的 P 点数，特别指导改造预览中的卡牌、菜单选项与选中项，以及相谈（商店）交换确认对话框中的商品与交换前后的 P 点数；只读画面，不推断牌组。`--follow` 为实况模式：监视 `requests/`，请求一写入就读画面并追加到 `ghl/readings.jsonl`，供 `ghl-maa-bridge live` 即时作答；不写 `responses/`。`opus_decider.py --no-llm --ghl` 读取 `ghl/responses/` 执行决策。`test_ghl_readings.py` 与 `test_rule_decider.py` 分别为读数与无 LLM 规则回退逻辑的回归测试。
 
-`capture_battle.py` 是显式启动的只读 ADB 旁路采样入口，参数见 `--help`；不会因生成报告或运行测试而启动。它使用可选开发依赖 OpenCV，模板取样使用 Pillow，均不增加客户端运行依赖。详细操作见 [出牌数据采集](../docs/zh_cn/出牌数据采集.md)。
+`capture_battle.py` 是显式启动的只读 ADB 旁路采样入口，参数见 `--help`；不会因生成报告或运行测试而启动。它使用可选开发依赖 OpenCV，模板取样使用 Pillow，均不增加客户端运行依赖。详细集成方式见 [GHL_LIVE.md](../docs/GHL_LIVE.md)。
 
 回归测试使用合成事件和文件，不连接设备，临时素材写入 `debug/research/produce/tests/`，校验路径后由测试清理。`test_produce_decisions.py` 是客户端培育决策（出牌、事件优先级、偶像卡识别、试镜门槛）的特征测试，固定当前行为而不评价优劣，需要安装 maafw，CI 在资源检查任务中运行。已有轮次及历史派生结果保持原位。迁移前 `tools/` 中的六个实验入口已移到本目录，统一使用新路径，不保留转发文件。
 

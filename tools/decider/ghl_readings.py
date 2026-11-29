@@ -1,6 +1,6 @@
 """从决策信箱逐条读出 GHL 牌组账本所需的画面读数。
 
-GHL（gakumas-headless-lab）按这些读数组装实况回放输入 LiveRun（src/bridge/maaLedger.ts）：起始牌组、
+GHL（yzhouwang/ghl）按这些读数组装实况回放输入 LiveRun（src/bridge/maaLedger.ts）：起始牌组、
 每场战斗、每个决策的画面状态，以及决策之间的牌组、饮料、P 道具变化。本脚本只读画面，不推断牌组。
 
 每条决策一行 JSON：
@@ -18,7 +18,7 @@ GHL（gakumas-headless-lab）按这些读数组装实况回放输入 LiveRun（s
   スキルカード強化、スキルカード削除对话框另读动作、卡牌名称（强化为强化前的卡牌）与前后的 P 点数；
 - 其余种类：种类与答复。
 
-用法（仓库根目录，python 需安装 maafw，例如 beta 的内置 Python）：
+用法（仓库根目录，python 需安装 maafw，例如 安装了 maafw 的 Python）：
     python tools/decider/ghl_readings.py --mailbox debug/decider/mailbox --out debug/decider/mailbox/ghl_readings.jsonl
     python tools/decider/ghl_readings.py --mailbox debug/decider/mailbox --follow   # 实况：监视 requests/，逐条追加到 ghl/readings.jsonl
 
@@ -251,7 +251,7 @@ def week_fields(counter_items, bonus_items, digit_items=None):
     行动选择画面的周数标签与成长加成文字 → 周数（中间考试前为第 10 − N 周，之后为第 18 − N 周）、标签与三维成长加成。
 
     digit_items 为数字行单独整行识别的结果（WEEK_DIGITS_ROI）：考试由整块标签定，N 先取数字行，读不到再取整块标签；两者都读到
-    且得出不同的周时记为未读（GHL 的 docs/maagakumasu/NO_LLM.md §19）。
+    且得出不同的周时记为未读。
     """
     label = "".join(item["text"] for item in counter_items)
     exam_week = 18 if "最終" in label else 10 if "中間" in label else None
@@ -416,7 +416,7 @@ def visit_reading(vision, mailbox, request):
 
     global HIRO_CHECKED
     if request["kind"] == "drink_keep" and not HIRO_CHECKED:
-        # 设了 HIRO_READERS 时并入 Hiro 的饮料保留读取（与规则决策者同一份，NO_LLM.md §18）
+        # 设了 HIRO_READERS 时并入 Hiro 的饮料保留读取
         from hiro_drinks import HiroDrinks
 
         visit_screens.HIRO_DRINKS, HIRO_CHECKED = HiroDrinks.from_env(), True
@@ -574,7 +574,7 @@ def main():
     reader = Reader(args.mailbox, out.parent / "vision_log")
     if args.follow:
         if os.environ.get("HIRO_READERS"):
-            # 设了 HIRO_READERS：在后台先启动 Hiro 的 sidecar，第一次饮料保留不必等（GHL 的 NO_LLM.md §21）
+            # 设了 HIRO_READERS：在后台先启动 Hiro 的 sidecar，第一次饮料保留不必等
             import visit_screens
             from hiro_drinks import HiroDrinks
 

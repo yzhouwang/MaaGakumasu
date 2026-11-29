@@ -1,7 +1,7 @@
-"""饮料保留在存档上的检验（GHL 的 docs/maagakumasu/NO_LLM.md §8 a-D、§11 #14）。
+"""饮料保留在存档上的检验。
 
-每次饮料保留访问（GHL 的 fixtures/no-llm/manifest.jsonl 中的一个 session）：真实的规则决策者读该访问存档的画面（读取结果由
---readings 给出），用 GHL 实况桥对这些画面的答复（--answers：GHL 的 scripts/maa/no-llm-drink-answers.ts 写出，每帧的饮料名
+每次饮料保留访问（标注清单中的一个 session）：真实的规则决策者读该访问存档的画面（读取结果由
+--readings 给出），用桥对这些画面的答复（--answers：每帧的饮料名
 与价值，另有每个 session 按人工标注算出的基准决策）。决策者第一次定下要保留的一组饮料时记下它，与基准决策者（deck-value 的
 饮料规则作用于标注的全部饮料）比较。列表有下文时决策者向下滚动：存档中这一访问之后若有滚动后的画面就用它，没有则记为
 「存档中没有滚动后的画面」，不算完成。
@@ -9,7 +9,7 @@
 条件：没有一次错误的保留（定下的与基准不同）；完成的次数另报，停止与未完成都在分母中。
 
 用法（仓库根目录，python 需安装 maafw）：
-    python research/produce/eval_drink_keep.py --manifest <ghl>/fixtures/no-llm/manifest.jsonl --readings <readings.jsonl> \\
+    python research/produce/eval_drink_keep.py --manifest <manifest.jsonl> --readings <readings.jsonl> \\
         --answers <answers.jsonl> --output debug/research/produce/drink_keep
 """
 
@@ -30,7 +30,7 @@ import rule_decider
 
 
 def candidates(reading):
-    # Agent 的候选：每个可见的勾选框一个（Hiro 读到的贴底行可能没有，NO_LLM.md §18）
+    # Agent 的候选：每个可见的勾选框一个
     rows = [row for row in reading.get("rows") or [] if row.get("box")]
     ids = [{"id": f"toggle_{index}", "box": row.get("box")} for index, row in enumerate(rows)]
     if reading.get("keep"):
